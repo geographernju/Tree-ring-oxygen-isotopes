@@ -180,7 +180,7 @@ SITE_METADATA = DATA_ROOT / '08. regional_tree_ring_d18O_sites.csv'
 MONSOON_BOUNDARY = Path('D:/data/Map/monsoon_boundary_smooth.shp')
 EXTENT = [96.0, 118.0, 32.0, 46.0]
 LATITUDE_TICKS = list(range(32, 47, 2))
-LONGITUDE_TICKS = [96, 100, 104, 108, 112, 116, 118]
+LONGITUDE_TICKS = [96, 100, 104, 108, 112, 116]
 INSET_EXTENT = [60, 150, 0, 65]
 STUDY_LON, STUDY_LAT = (105.912572, 38.735911)
 COLORS = ['#9fc497', '#d0dc9d', '#e9d68c', '#dcc29f', '#80b8d5']
@@ -340,7 +340,7 @@ def main():
     from matplotlib.legend_handler import HandlerTuple
     city_symbol = (Line2D([], [], marker='o', color='none', markerfacecolor='white', markeredgecolor='.22', markersize=7), Line2D([], [], marker='o', color='none', markerfacecolor='white', markeredgecolor='.22', markersize=3.8))
     handles = [Line2D([], [], marker='*', color='none', markerfacecolor='none', markeredgecolor=STUDY_COLOR, markeredgewidth=1.4, markersize=11, label='Study site'), Line2D([], [], marker='o', color='none', markerfacecolor=O_COLOR, markersize=6, label='Tree-ring $\\delta^{18}O$'), city_symbol, Line2D([], [], color='#527f94', linestyle='--', lw=1.15, label='Precipitation boundary')]
-    labels = ['Study site', r'Tree-ring $\delta^{18}O$', 'Provincial capital', 'Precipitation boundary']
+    labels = ['Study site', r'Tree-ring δ¹⁸O', 'City', 'Precipitation boundary']
     handles.append(Line2D([], [], color='#b45b59', linestyle='-', lw=1.1, label='Monsoon boundary'))
     labels.append('Monsoon boundary')
     handles += [Patch(facecolor=c, edgecolor='none') for c in COLORS]
