@@ -1,0 +1,17 @@
+﻿Sample,Tree_ID,Species,Status,Core_IDs,Number_of_cores,Width_first_year,Width_last_year,Oxygen_first_year,Oxygen_last_year,Oxygen_available_years
+A,B117,Pinus tabuliformis,Dead,BBB117A;BBB117B,2,1926,2021,1958,2017,50
+B,B116,Pinus tabuliformis,Dead,BBB116A;BBB116B,2,1927,2021,1957,2021,53
+C,B112,Pinus tabuliformis,Living,BBB112A;BBB112B,2,1881,2023,1961,2023,55
+D,B105,Pinus tabuliformis,Living,BBB105A;BBB105B,2,1933,2023,1961,2023,58
+E,B118,Pinus tabuliformis,Dead,BBB118A;BBB118B,2,1945,2021,1961,2020,52
+F,B120,Pinus tabuliformis,Dead,BBB120A;BBB120B,2,1911,2021,1961,2021,54
+G,B110,Pinus tabuliformis,Living,BBB110A;BBB110B,2,1960,2023,1961,2021,58
+H,B103,Pinus tabuliformis,Living,BBB103B,1,1934,2023,1961,2021,53
+I,A136,Picea crassifolia,Dead,AAA136A;AAA136B,2,1915,2022,1961,2022,57
+J,A139,Picea crassifolia,Dead,AAA139A;AAA139B,2,1952,2022,1961,2022,53
+K,A138,Picea crassifolia,Dead,AAA138A;AAA138B,2,1935,2022,1961,2022,55
+L,A127,Picea crassifolia,Dead,AAA127A;AAA127B,2,1944,2022,1961,2022,54
+M,A106,Picea crassifolia,Living,AAA106A;AAA106B,2,1934,2024,1961,2024,61
+N,A104,Picea crassifolia,Living,AAA104A;AAA104B,2,1931,2024,1961,2022,61
+O,A102,Picea crassifolia,Living,AAA102A;AAA102B,2,1950,2024,1961,2022,56
+P,A101,Picea crassifolia,Living,AAA101A,1,1940,2024,1961,2024,61
