@@ -194,7 +194,7 @@ DISPLAY_COLORS = list(COHORT_COLORS) + ['#333333']
 FACTORS = []
 ALL_FACTORS = []
 ALPHA = 0.05
-DISPLAY_FACTORS = ('T2M', 'STL1', 'VPD', 'TP', 'SWVL1', 'RH', 'SPEI1', 'SPEI12', 'scPDSI')
+DISPLAY_FACTORS = ('T2M', 'STL1', 'VPD', 'TP', 'SWVL1', 'RH', 'SPEI1', 'SPEI3', 'SPEI6', 'SPEI12', 'scPDSI')
 SYMBOLS = {'O': r'$\delta^{18}O$', 'C': r'$\delta^{13}C$'}
 LIVE, DEAD = ('#258476', '#c26b37')
 FONT_SCALE = 1.38
@@ -371,9 +371,9 @@ def main():
 FULL_SCREEN = False
 def make_figure(results, args):
     factors = ALL_FACTORS if FULL_SCREEN else DISPLAY_FACTORS
-    fig, axes = plt.subplots(1, 2, figsize=(21.2, 13.5 if FULL_SCREEN else 10.15), squeeze=False)
+    fig, axes = plt.subplots(1, 2, figsize=(21.2, 13.5 if FULL_SCREEN else 11.65), squeeze=False)
     axes = axes.ravel()
-    fig.subplots_adjust(left=0.086, right=0.903, bottom=0.12 if FULL_SCREEN else 0.224, top=0.945 if FULL_SCREEN else 0.888, wspace=0.045)
+    fig.subplots_adjust(left=0.086, right=0.903, bottom=0.12 if FULL_SCREEN else 0.195, top=0.945 if FULL_SCREEN else 0.902, wspace=0.045)
     size = 14 if FULL_SCREEN else 21
     for panel, (ax, (iso, d)) in enumerate(zip(axes, results.items())):
         ax.text(0, 1, f'({chr(97+panel)}) {SYMBOLS[iso]}', transform=ax.transAxes, fontsize=18)
