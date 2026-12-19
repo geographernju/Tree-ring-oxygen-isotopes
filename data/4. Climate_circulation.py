@@ -29,7 +29,7 @@ def coarse(values, wy, wx):
 def build_fields(data_dir, raw_dir=Path('H:/Climatic data')):
     data_dir = Path(data_dir)
     raw_dir = Path(raw_dir)
-    cache = data_dir / '11. regional_seasonal_climate_and_circulation.nc'
+    cache = data_dir / '4. Climate_circulation.nc'
     if cache.exists():
         with xr.open_dataset(cache) as ds:
             assert ds.attrs.get('version') == 'regional-circulation-v1'

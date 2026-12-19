@@ -1,4 +1,3 @@
-import argparse
 from pathlib import Path
 def _standalone_figure_style():
     import os,json,re
@@ -158,6 +157,19 @@ def _standalone_figure_style():
     return save_figure,
 save_figure, = _standalone_figure_style()
 del _standalone_figure_style
+DATA_ROOT = Path('D:/data')
+RESULT_ROOT = Path('D:/result')
+MAP_ROOT = DATA_ROOT / 'Map'
+import argparse
+import sys
+sys.dont_write_bytecode = True
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from scipy.stats import pearsonr
 def _standalone_cohort_style():
     COHORTS = ['Picea crassifolia live', 'Picea crassifolia dead',
                'Pinus tabuliformis live', 'Pinus tabuliformis dead']
@@ -171,231 +183,185 @@ def _standalone_cohort_style():
     FULL_LABELS = [legend_label(species, state) for species, state in [
         ('Picea crassifolia', 'Living'), ('Picea crassifolia', 'Dead'),
         ('Pinus tabuliformis', 'Living'), ('Pinus tabuliformis', 'Dead')]]
-    return COLORS,
-COHORT_COLORS, = _standalone_cohort_style()
+    return COLOR_BY_PAIR, SHORT_LABELS, legend_label
+COLOR_BY_PAIR, SHORT_LABELS, legend_label = _standalone_cohort_style()
 del _standalone_cohort_style
-DATA_ROOT = Path('D:/data')
-RESULT_ROOT = Path('D:/result')
-MAP_ROOT = DATA_ROOT / 'Map'
-import sys
-sys.dont_write_bytecode = True
-import re
-import numpy as np
-import pandas as pd
-from scipy.stats import pearsonr
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
-SPECIES = ['Picea crassifolia', 'Pinus tabuliformis']
-GROUPS = [s + ' ' + state for s in SPECIES for state in ['live', 'dead']]
-DISPLAY_GROUPS = GROUPS + ['All']
-DISPLAY_COLORS = list(COHORT_COLORS) + ['#333333']
-FACTORS = []
-ALL_FACTORS = []
-ALPHA = 0.05
-DISPLAY_FACTORS = ('T2M', 'STL1', 'VPD', 'TP', 'SWVL1', 'RH', 'SPEI1')
-SYMBOLS = {'O': '$δ^{18}O$'}
-LIVE, DEAD = ('#258476', '#c26b37')
-FONT_SCALE = 1.2
-SELECTED_WINDOW = None
-def windows(iso):
-    assert SELECTED_WINDOW is not None
-    return {f: SELECTED_WINDOW for f in ALL_FACTORS}
-def select_common_window(climate, isotopes):
-    global FACTORS, ALL_FACTORS
-    years = np.arange(1960, min([int(climate.index.max())] + [int(d.index.max()) for d in isotopes.values()]) + 1)
-    c = climate.reindex(years)
-    discovered = list(dict.fromkeys((m.group(1) for col in c.columns if (m := re.fullmatch('(.+)_M[0-9]{2}', col)))))
-    discovered = [f for f in discovered if all((f'{f}_M{m:02}' in c for m in range(4, 10)))]
-    changes = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(4, 10)]].mean(axis=1, skipna=False) for f in discovered}, index=years).diff()
-    outcomes = {iso: d.reindex(years)[GROUPS].diff() for iso, d in isotopes.items()}
-    eligible = np.logical_and.reduce([d.notna().all(axis=1).to_numpy() for d in [changes] + list(outcomes.values())])
-    assert eligible.sum() >= 30
-    scores = {}
-    directions = {}
-    for f in discovered:
-        correlations = [float(pearsonr(changes.loc[eligible, f], y.loc[eligible, g]).statistic) for y in outcomes.values() for g in GROUPS]
-        scores[f] = float(np.mean(np.abs(correlations)))
-        directions[f] = float(np.mean(correlations))
-    ALL_FACTORS = sorted(discovered, key=lambda f: (-scores[f], f))
-    predictor_corr = changes.loc[eligible].corr()
-    FACTORS = []
-    for f in ALL_FACTORS:
-        if f.startswith('STL') and any((g.startswith('STL') for g in FACTORS)):
-            continue
-        if any((abs(predictor_corr.at[f, g]) >= 0.9 for g in FACTORS)):
-            continue
-        FACTORS.append(f)
-        if len(FACTORS) == 6:
-            break
-    assert len(FACTORS) == 6
-    if 'RH' not in FACTORS:
-        FACTORS.append('RH')
-    display_order = ['STL1', 'T2M', 'VPD', 'RH', 'SPEI3', 'SPEI12', 'scPDSI']
-    priority = {f: i for i, f in enumerate(display_order)}
-    FACTORS.sort(key=lambda f: (directions[f] < 0, priority.get(f, 99), -scores[f], f))
-    if 'TP' not in FACTORS:
-        FACTORS.append('TP')
-    print('Apr-Sep screening; analysis starts in 1960. Ranked mean |r|:', [(f, round(scores[f], 6)) for f in ALL_FACTORS], flush=True)
-    print('Selected representative factors:', FACTORS, flush=True)
-    return ((4, 9), scores, pd.Index(years[eligible]))
-def label(iso, factor):
-    a, b = windows(iso)[factor]
-    months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-    return f'{factor} ({months[a - 1]}–{months[b - 1]})'
-def read_years(path):
+SPECIES = {'Picea crassifolia': ('MNOP', 'IJKL'), 'Pinus tabuliformis': ('CDGH', 'ABEF')}
+INPUTS = {'C': ('C/3. Helan_d13C_Suess.csv', '$δ^{13}C$')}
+def read(path):
     d = pd.read_csv(path, float_precision='round_trip')
-    d.columns = d.columns.str.strip()
-    d = d.rename(columns={d.columns[0]: 'Year'})
-    yy = pd.to_numeric(d.Year, errors='raise')
-    assert yy.notna().all() and (yy == np.floor(yy)).all() and (not yy.duplicated().any()), path
-    d['Year'] = yy.astype(int)
+    years = pd.to_numeric(d.Year, errors='raise')
+    assert years.notna().all() and (years == np.floor(years)).all()
+    assert not years.duplicated().any()
+    d['Year'] = years.astype(int)
     d = d.set_index('Year').sort_index().apply(pd.to_numeric, errors='raise')
-    assert not np.isinf(d.to_numpy()).any(), path
+    assert not np.isinf(d.to_numpy()).any()
     return d
-def ols(x, y):
-    xc = x - x.mean()
-    yc = y - y.mean(axis=0)
-    beta = (xc[:, None] * yc).sum(axis=0) / (xc * xc).sum()
-    intercept = y.mean(axis=0) - x.mean() * beta
-    return (beta, intercept)
-def bootstrap_slopes(xfull, yfull, indices):
-    xb = xfull[indices]
-    yb = yfull[indices]
-    valid = np.isfinite(xb) & np.isfinite(yb).all(axis=2)
-    n = valid.sum(axis=1)
-    xx = np.where(valid, xb, 0.0)
-    yy = np.where(valid[:, :, None], yb, 0.0)
-    sx = xx.sum(axis=1)
-    sy = yy.sum(axis=1)
-    sxx = (xx * xx).sum(axis=1) - sx * sx / n
-    sxy = (xx[:, :, None] * yy).sum(axis=1) - sx[:, None] * sy / n[:, None]
-    assert (n >= 20).all() and (sxx > 0).all()
-    return sxy / sxx[:, None]
-def analyze(args):
-    global SELECTED_WINDOW
-    climate = read_years(args.source_dir / '05. Helan_monthly_climate.csv')
-    tp_months = [f'TP_M{month:02}' for month in range(4, 10)]
-    if not set(tp_months).issubset(climate.columns):
-        precipitation = {f'PRE_M{month:02}': f'TP_M{month:02}' for month in range(1, 13)}
-        if not all(f'PRE_M{month:02}' in climate for month in range(4, 10)):
-            raise ValueError('April–September precipitation requires complete TP or PRE monthly columns.')
-        climate = climate.drop(columns=[column for column in precipitation.values() if column in climate])
-        climate = climate.rename(columns=precipitation)
-    else:
-        climate = climate.drop(columns=[column for column in climate if re.fullmatch(r'PRE_M[0-9]{2}', column)])
-    paths = {'O': args.source_dir / '02. Helan_tree_ring_d18O_group_means.csv'}
-    isotopes = {iso: read_years(path) for iso, path in paths.items()}
-    SELECTED_WINDOW, scores, eligible_years = select_common_window(climate, isotopes)
-    result = {}
-    for iso, path in paths.items():
-        isotope = isotopes[iso]
-        assert set(DISPLAY_GROUPS).issubset(isotope.columns)
-        years = np.arange(1960, min(int(climate.index.max()), int(isotope.index.max())) + 1)
-        c = climate.reindex(years)
-        seasonal = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(a, b + 1)]].mean(axis=1, skipna=False) for f, (a, b) in windows(iso).items()}, index=years)
-        dx = seasonal.diff()
-        all_dx = dx.copy()
-        all_dy = isotope.reindex(years)['All'].diff()
-        dy = isotope.reindex(years)[GROUPS].diff()
-        eligible = pd.Series(np.isin(years, eligible_years), index=years)
-        assert dx.loc[eligible].notna().all().all() and dy.loc[eligible].notna().all().all()
-        selected = years[eligible]
-        assert len(selected) >= 30
-        first, last = (int(selected.min()), int(selected.max()))
-        dx = dx.loc[first:last].where(eligible, axis=0)
-        dy = dy.loc[first:last].where(eligible, axis=0)
-        assert args.block_length >= 1 and args.block_length < len(dx)
-        rng = np.random.default_rng(20261201)
-        nblocks = int(np.ceil(len(dx) / args.block_length))
-        starts = rng.integers(0, len(dx), size=(args.resamples, nblocks))
-        indices = ((starts[:, :, None] + np.arange(args.block_length)) % len(dx)).reshape(args.resamples, -1)[:, :len(dx)]
-        iso_result = {}
-        for factor in ALL_FACTORS:
-            raw = dx[factor].dropna()
-            mean, scale = (float(raw.mean()), float(raw.std(ddof=1)))
-            assert scale > 0
-            xx = (dx[factor] - mean) / scale
-            data = pd.concat([xx.rename('climate'), dy], axis=1).dropna()
-            x = data.climate.to_numpy()
-            y = data[GROUPS].to_numpy()
-            beta, intercept = ols(x, y)
-            tests = [pearsonr(x, series, alternative='two-sided') for series in y.T]
-            rr = np.array([test.statistic for test in tests])
-            pp = np.array([test.pvalue for test in tests])
-            for g in range(4):
-                np.testing.assert_allclose(np.polyfit(x, y[:, g], 1), [beta[g], intercept[g]], rtol=1e-10, atol=1e-10)
-                np.testing.assert_allclose(np.corrcoef(x, y[:, g])[0, 1], rr[g], atol=1e-12)
-            contrast = np.array([[-1, 1, 0, 0], [0, 0, -1, 1], [1, 0, -1, 0], [0, 1, 0, -1]])
-            point = contrast @ beta
-            np.testing.assert_allclose(ols(x, y @ contrast.T)[0], point, atol=1e-10)
-            ci = None
-            if factor in FACTORS or factor in DISPLAY_FACTORS:
-                boot = bootstrap_slopes(xx.to_numpy(), dy.to_numpy(), indices)
-                ci = np.quantile(boot @ contrast.T, [0.025, 0.975], axis=0).T
-            all_pair = pd.concat([all_dx[factor].rename('climate'), all_dy.rename('All')], axis=1).loc[first:last].dropna()
-            assert len(all_pair) >= 30
-            all_corr = pearsonr(all_pair.climate, all_pair.All, alternative='two-sided')
-            all_result = {'r':float(all_corr.statistic), 'p':float(all_corr.pvalue),
-                          'n':len(all_pair), 'years':all_pair.index.to_numpy()}
-            iso_result[factor] = {'x': x, 'y': y, 'years': data.index.to_numpy(), 'beta': beta, 'intercept': intercept, 'r': rr, 'p': pp, 'n': len(data), 'contrasts': point, 'ci': ci, 'scale': scale, 'all':all_result}
-            print(iso, label(iso, factor), 'n=', len(data), 'r=', np.round(rr, 3), 'slopes=', np.round(beta, 3), 'contrasts=', np.round(point, 3), 'CI=', None if ci is None else np.round(ci, 3), flush=True)
-        result[iso] = iso_result
-    return result
-def clean(ax):
+def load(folder):
+    data = {iso: read(folder / filename) for iso, (filename, _) in INPUTS.items()}
+    assert all(set('ABCDEFGHIJKLMNOP').issubset(d.columns) for d in data.values())
+    years = np.arange(1960, max(int(d.index.max()) for d in data.values()) + 1)
+    return {iso: d.reindex(years) for iso, d in data.items()}
+import matplotlib.patheffects as pe
+from matplotlib.gridspec import GridSpec
+COLORS = {'Living': '#197d72', 'Dead': '#c45e28'}
+def summarize(data):
+    means = {}
+    counts = {}
+    for iso, frame in data.items():
+        means[iso] = pd.DataFrame(index=frame.index)
+        counts[iso] = pd.DataFrame(index=frame.index)
+        for species, groups in SPECIES.items():
+            for state, ids in zip(['Living', 'Dead'], groups):
+                key = species + ' / ' + state
+                means[iso][key] = frame[list(ids)].mean(axis=1)
+                counts[iso][key] = frame[list(ids)].count(axis=1)
+                assert counts[iso][key].between(0, 4).all()
+                assert means[iso][key].isna().equals(counts[iso][key].eq(0))
+    return (means, counts)
+def set_style():
+    plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 18.8, 'mathtext.fontset': 'custom', 'axes.labelsize': 21.2, 'axes.linewidth': 0.9, 'axes.edgecolor': '#444444', 'xtick.labelsize': 17.5, 'ytick.labelsize': 17.5, 'xtick.major.size': 3.5, 'ytick.major.size': 3.5, 'xtick.major.width': 0.7, 'ytick.major.width': 0.7, 'text.color': '#222222', 'axes.labelcolor': '#222222', 'xtick.color': '#444444', 'ytick.color': '#444444', 'lines.solid_capstyle': 'round', 'savefig.facecolor': 'white'})
+def style_axis(ax):
     ax.spines[['top', 'right']].set_visible(False)
-    ax.tick_params(direction='out')
+    ax.set_axisbelow(True)
+    ax.grid(axis='y', color='#edf0f2', linewidth=0.5)
+    ax.tick_params(pad=5)
+def signal_metrics(window):
+    window = window.dropna(how='all')
+    if len(window) < 10:
+        return np.nan, np.nan
+    window = window.loc[:, window.notna().sum() >= 3]
+    if window.shape[1] < 2:
+        return np.nan, np.nan
+    n = float(window.notna().sum(axis=1).mean())
+    corr = window.corr(min_periods=3).to_numpy()
+    pairs = corr[np.triu_indices(len(corr), 1)]
+    pairs = pairs[np.isfinite(pairs)]
+    if len(pairs) == 0 or n < 2:
+        return np.nan, np.nan
+    rbar = float(pairs.mean())
+    eps = n * rbar / (n * rbar + 1 - rbar) if rbar > 0 else np.nan
+    assert not np.isfinite(eps) or 0 < eps <= 1 + 1e-12
+    return eps, rbar
+def diagnostics(frame, annual):
+    eps = pd.DataFrame(index=frame.index)
+    rbar = pd.DataFrame(index=frame.index)
+    for species, groups in SPECIES.items():
+        for ids, state in zip(groups, ['Living', 'Dead']):
+            key = species + ' / ' + state
+            metrics = [signal_metrics(frame[list(ids)].loc[y - 15:y + 15]) for y in frame.index]
+            eps[key], rbar[key] = np.array(metrics).T
+    paired = annual.where(annual.notna().all(axis=1), axis=0)
+    sd = paired.rolling(21, center=True, min_periods=18).std(ddof=1)
+    sd.iloc[:10] = np.nan
+    sd.iloc[-10:] = np.nan
+    return eps, rbar, sd
+PAIR_PERIOD = (1961, 2021)
+def pair_annotation(annual, species):
+    start, end = PAIR_PERIOD
+    columns = [species + ' / ' + status for status in ('Living', 'Dead')]
+    pairs = annual.loc[start:end, columns].dropna()
+    if len(pairs) < 3 or (pairs.nunique() < 2).any():
+        raise ValueError(f'Insufficient paired variation for {species} in {start}–{end}')
+    r, p = pearsonr(pairs.iloc[:, 0], pairs.iloc[:, 1], alternative='two-sided')
+    p_text = '$p < 0.001$' if p < 0.001 else f'$p = {p:.3f}$'
+    return f'$r = {r:.2f}$, {p_text}'
+def make_figure(frame, annual, eps, rbar, sd=None):
+    annual = annual.copy()
+    annual.loc[annual.index < 1961, :] = np.nan
+    eps = eps.copy()
+    eps.loc[eps.index < 1961, :] = np.nan
+    rbar = rbar.copy()
+    rbar.loc[rbar.index < 1961, :] = np.nan
+    set_style()
+    plt.rcParams.update({'font.size': 17, 'axes.labelsize': 20,
+                         'xtick.labelsize': 18, 'ytick.labelsize': 18})
+    fig = plt.figure(figsize=(14, 11.2))
+    fig.subplots_adjust(left=0.095, right=0.975, bottom=0.085, top=0.94)
+    outer = fig.add_gridspec(2, 2, height_ratios=[1.93, 1], hspace=0.32, wspace=0.20)
+    upper = [outer[0, col].subgridspec(2, 1, height_ratios=[1.65, 0.40], hspace=0.065)
+             for col in range(2)]
+    axes = np.empty((3, 2), dtype=object)
+    for col in range(2):
+        axes[0, col] = fig.add_subplot(upper[col][0])
+    for col in range(2):
+        axes[1, col] = fig.add_subplot(upper[col][1], sharex=axes[0, col])
+    for col in range(2):
+        axes[2, col] = fig.add_subplot(outer[1, col], sharex=axes[0, col])
+    finite = annual.to_numpy()[np.isfinite(annual.to_numpy())]
+    low, high = float(finite.min()), float(finite.max())
+    span = max(high-low, 0.01)
+    for col, (species, groups) in enumerate(SPECIES.items()):
+        ax = axes[0, col]
+        panel_handles = []
+        for ids, state in zip(groups, ['Living', 'Dead']):
+            key = species + ' / ' + state
+            color = COLOR_BY_PAIR[species, state]
+            panel_handles.append(Line2D([], [], color=color, ls='-', lw=2.3,
+                                        label=legend_label(species, state)))
+            ax.plot(frame.index, annual[key], color=color, ls='-', lw=2.1)
+            depth = frame[list(ids)].count(axis=1).astype(float).where(frame.index >= 1961)
+            depth = depth.loc[depth.index >= 1961]
+            axes[1, col].step(depth.index, depth, where='mid',
+                              color=color, ls='-', lw=1.6)
+            for metric_ax, table in [(axes[2, 0], eps), (axes[2, 1], rbar)]:
+                metric_ax.plot(table.index, table[key], color=color, ls='-', lw=2.1)
+        ax.legend(handles=panel_handles, loc='upper left', frameon=False, fontsize=16,
+                  handlelength=1.5, handletextpad=0.5, borderaxespad=0.15)
+        ax.text(0.975, 0.03, pair_annotation(annual, species),
+                transform=ax.transAxes, ha='right', va='bottom', fontsize=17)
+        ax.set_ylim(low-0.04*span, high+0.085*span)
+        ax.set_ylabel(r'$\delta^{13}C$ (‰)', labelpad=10)
+        if col == 1:
+            ax.tick_params(axis='y', left=True, labelleft=True)
+            ax.spines['left'].set_visible(True)
+        axes[1, col].set_ylim(-0.1, 4.3)
+        axes[1, col].set_yticks([0, 2, 4])
+        axes[1, col].tick_params(axis='y', labelsize=18)
+        axes[1, col].set_ylabel('Trees (n)', fontsize=20, labelpad=10)
+        ax.text(0.015, 1.015, f'({chr(97+col)})', transform=ax.transAxes,
+                fontsize=20, ha='left', va='bottom')
+    axes[2, 0].set_ylabel('EPS', labelpad=10)
+    eps_low = max(0, np.floor((np.nanmin(eps.to_numpy())-0.05)*10)/10)
+    axes[2, 0].set_ylim(eps_low, 1.01)
+    axes[2, 0].set_yticks(np.arange(eps_low, 1.001, 0.1))
+    axes[2, 1].set_ylabel('Rbar', labelpad=10)
+    r_low = max(-1, np.floor((np.nanmin(rbar.to_numpy())-0.05)*10)/10)
+    r_high = min(1, np.ceil((np.nanmax(rbar.to_numpy())+0.05)*10)/10)
+    axes[2, 1].set_ylim(r_low, r_high)
+    axes[2, 1].set_yticks(np.arange(r_low, r_high+0.001, 0.1))
+    for col in range(2):
+        axes[2, col].text(0.015, 1.015, f'({chr(99+col)})', transform=axes[2, col].transAxes,
+                         fontsize=20, ha='left', va='bottom')
+    for row in range(3):
+        for col in range(2):
+            ax = axes[row, col]
+            style_axis(ax); ax.grid(False)
+            ax.set_xlim(1960, int(frame.index.max())+1)
+            ax.set_xticks(np.arange(1960, int(frame.index.max())+1, 10))
+            if row < 2:
+                ax.tick_params(axis='x', bottom=True, labelbottom=(row == 1))
+                ax.spines['bottom'].set_visible(True)
+    fig.align_ylabels(axes[:, 0])
+    fig.align_ylabels(axes[:, 1])
+    for col in range(2):
+        axes[1, col].set_xlabel('Year', fontsize=20)
+        axes[2, col].set_xlabel('Year', fontsize=20)
+    return fig
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-dir', type=Path, default=Path('D:/data'))
+    parser.add_argument('--data-dir', type=Path, default=DATA_ROOT)
     parser.add_argument('--output-dir', type=Path, default=RESULT_ROOT)
-    parser.add_argument('--block-length', type=int, default=5)
-    parser.add_argument('--resamples', type=int, default=5000)
     args = parser.parse_args()
-    assert args.resamples >= 1000
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 15.5, 'mathtext.fontset': 'custom'})
-    results = analyze(args)
-    fig = make_figure(results, args)
-    fig.canvas.draw()
-    for text_artist in fig.findobj(match=matplotlib.text.Text):
-        text_artist.set_fontsize(text_artist.get_fontsize() * FONT_SCALE)
+    data = load(args.data_dir)
+    means, _ = summarize(data)
+    eps, rbar, sd = diagnostics(data['C'], means['C'])
+    fig = make_figure(data['C'], means['C'], eps, rbar, sd)
     path = args.output_dir / (Path(__file__).stem + '.png')
-    save_figure(fig, path, dpi=300, facecolor='white')
+    save_figure(fig, path, dpi=600, facecolor='white')
     plt.close(fig)
-    print('Saved:', path)
-FULL_SCREEN = False
-def make_figure(results, args):
-    factors = ALL_FACTORS if FULL_SCREEN else DISPLAY_FACTORS
-    fig, axes = plt.subplots(1, 1, figsize=(12.4, 13.5 if FULL_SCREEN else 7.65), squeeze=False)
-    axes = axes.ravel()
-    fig.subplots_adjust(left=0.15, right=0.86, bottom=0.12 if FULL_SCREEN else 0.25, top=0.945 if FULL_SCREEN else 0.88, wspace=0.11)
-    size = 14 if FULL_SCREEN else 21
-    for panel, (ax, (iso, d)) in enumerate(zip(axes, results.items())):
-        values = np.array([np.append(d[f]['r'], d[f]['all']['r']) for f in factors])
-        pvalues = np.array([np.append(d[f]['p'], d[f]['all']['p']) for f in factors])
-        im = ax.imshow(values, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
-        for i in range(len(factors)):
-            for j in range(len(DISPLAY_GROUPS)):
-                color = 'white' if abs(values[i, j]) >= 0.55 else '.1'
-                label = ax.text(j, i, f'{values[i, j]:+.2f}', ha='center', va='center',
-                                fontsize=size, color=color)
-                if pvalues[i, j] < ALPHA:
-                    ax.annotate('*', xy=(1.025, 0.99), xycoords=label, ha='left',
-                                va='top', fontsize=0.84 * size, color=color)
-        ax.set_xticks(range(len(DISPLAY_GROUPS)), ['$\\it{Picea}$\n$\\it{crassifolia}$\nLiving', '$\\it{Picea}$\n$\\it{crassifolia}$\nDead', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nLiving', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nDead', 'ALL'], fontsize=16)
-        for tick, color in zip(ax.get_xticklabels(), DISPLAY_COLORS):
-            tick.set_color(color)
-        ax.set_yticks(range(len(factors)), factors if panel == 0 else [''] * len(factors), fontsize=17)
-        ax.axvline(1.5, color='white', lw=2)
-        ax.axvline(3.5, color='white', lw=2)
-        ax.tick_params(length=0)
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-    cax = fig.add_axes([0.90, 0.13 if FULL_SCREEN else 0.19, 0.012, 0.79 if FULL_SCREEN else 0.66])
-    fig.colorbar(im, cax=cax)
-    cax.set_title('r', fontsize=18, pad=8)
-    return fig
+    print('Saved:', path, '; annual Suess-corrected carbon, EPS and rbar; 4 panels')
 if __name__ == '__main__':
     main()
+

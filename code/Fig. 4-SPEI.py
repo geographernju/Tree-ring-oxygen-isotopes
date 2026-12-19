@@ -113,7 +113,26 @@ def _standalone_figure_style():
             output=Path(audit_dir);output.mkdir(parents=True,exist_ok=True)
             (output/(Path(path).stem+'.json')).write_text(json.dumps({'texts':text_records,
                 'math_fonts':sorted(math_fonts),'axes':axes},ensure_ascii=False,indent=2),encoding='utf-8')
-        fig.savefig(path,*args,**kwargs)
+        import io
+        import numpy as np
+        from matplotlib.image import imsave
+        margin_fraction = 0.01
+        dpi = kwargs.get('dpi', mpl.rcParams['savefig.dpi'])
+        if dpi == 'figure':
+            dpi = fig.get_dpi()
+        width, height = (fig.get_size_inches() * dpi).astype(int)
+        with io.BytesIO() as buffer:
+            fig.savefig(buffer, *args, format='rgba', **kwargs)
+            rgba = np.frombuffer(buffer.getvalue(), dtype=np.uint8).reshape(height, width, 4)
+        ink = rgba.view(np.uint32).reshape(height, width) != 0xffffffff
+        rows = np.flatnonzero(ink.any(axis=1))
+        cols = np.flatnonzero(ink.any(axis=0))
+        if not len(rows):
+            raise ValueError('The figure is blank')
+        content = rgba[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+        pad = max(1, round(content.shape[1] * margin_fraction))
+        canvas = np.pad(content, ((pad, pad), (pad, pad), (0, 0)), constant_values=255)
+        imsave(path, canvas, format='png', dpi=dpi, origin='upper')
     def set_geographic_ticks(ax, longitudes, latitudes, fontsize=18.8):
         import numpy as np
         import cartopy.crs as ccrs
@@ -174,29 +193,22 @@ DISPLAY_GROUPS = GROUPS + ['All']
 DISPLAY_COLORS = list(COHORT_COLORS) + ['#333333']
 FACTORS = []
 ALL_FACTORS = []
-SYMBOLS = {'O': '$δ^{18}O$'}
+ALPHA = 0.05
+DISPLAY_FACTORS = ('T2M', 'STL1', 'VPD', 'TP', 'SWVL1', 'RH', 'SPEI1', 'SPEI3', 'SPEI6', 'SPEI12', 'scPDSI')
+SYMBOLS = {'O': r'$\delta^{18}O$', 'C': r'$\delta^{13}C$'}
 LIVE, DEAD = ('#258476', '#c26b37')
-FONT_SCALE = 1.2
+FONT_SCALE = 1.38
 SELECTED_WINDOW = None
 def windows(iso):
     assert SELECTED_WINDOW is not None
     return {f: SELECTED_WINDOW for f in ALL_FACTORS}
-def seasonal_values(frame, factor, first, last):
-    months = list(range(first, last + 1))
-    values = frame[[f'{factor}_M{month:02}' for month in months]]
-    if factor == 'TP':
-        from calendar import monthrange
-        days = np.array([[monthrange(int(year), month)[1] for month in months]
-                         for year in frame.index])
-        return (values * days * 1000).sum(axis=1, skipna=False)
-    return values.mean(axis=1, skipna=False)
 def select_common_window(climate, isotopes):
     global FACTORS, ALL_FACTORS
     years = np.arange(1960, min([int(climate.index.max())] + [int(d.index.max()) for d in isotopes.values()]) + 1)
     c = climate.reindex(years)
     discovered = list(dict.fromkeys((m.group(1) for col in c.columns if (m := re.fullmatch('(.+)_M[0-9]{2}', col)))))
     discovered = [f for f in discovered if all((f'{f}_M{m:02}' in c for m in range(4, 10)))]
-    changes = pd.DataFrame({f: seasonal_values(c, f, 4, 9) for f in discovered}, index=years).diff()
+    changes = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(4, 10)]].mean(axis=1, skipna=False) for f in discovered}, index=years).diff()
     outcomes = {iso: d.reindex(years)[GROUPS].diff() for iso, d in isotopes.items()}
     eligible = np.logical_and.reduce([d.notna().all(axis=1).to_numpy() for d in [changes] + list(outcomes.values())])
     assert eligible.sum() >= 30
@@ -210,8 +222,6 @@ def select_common_window(climate, isotopes):
     predictor_corr = changes.loc[eligible].corr()
     FACTORS = []
     for f in ALL_FACTORS:
-        if f == 'TP':
-            continue
         if f.startswith('STL') and any((g.startswith('STL') for g in FACTORS)):
             continue
         if any((abs(predictor_corr.at[f, g]) >= 0.9 for g in FACTORS)):
@@ -265,7 +275,7 @@ def bootstrap_slopes(xfull, yfull, indices):
     return sxy / sxx[:, None]
 def analyze(args):
     global SELECTED_WINDOW
-    climate = read_years(args.source_dir / '05. Helan_monthly_climate.csv')
+    climate = read_years(args.source_dir / '3. Helan_climate.csv')
     tp_months = [f'TP_M{month:02}' for month in range(4, 10)]
     if not set(tp_months).issubset(climate.columns):
         precipitation = {f'PRE_M{month:02}': f'TP_M{month:02}' for month in range(1, 13)}
@@ -275,16 +285,19 @@ def analyze(args):
         climate = climate.rename(columns=precipitation)
     else:
         climate = climate.drop(columns=[column for column in climate if re.fullmatch(r'PRE_M[0-9]{2}', column)])
-    paths = {'O': args.source_dir / '02. Helan_tree_ring_d18O_group_means.csv'}
+    paths = {'O': args.source_dir / 'O/2. Helan_d18O_means.csv',
+             'C': args.source_dir / 'C/4. Helan_d13C_Suess_means.csv'}
     isotopes = {iso: read_years(path) for iso, path in paths.items()}
-    SELECTED_WINDOW, scores, eligible_years = select_common_window(climate, isotopes)
     result = {}
     for iso, path in paths.items():
         isotope = isotopes[iso]
+        # Preserve the original oxygen sample even if carbon has different gaps.
+        SELECTED_WINDOW, _, eligible_years = select_common_window(climate, {iso: isotope})
+        print(iso, 'eligible years:', eligible_years.tolist())
         assert set(DISPLAY_GROUPS).issubset(isotope.columns)
         years = np.arange(1960, min(int(climate.index.max()), int(isotope.index.max())) + 1)
         c = climate.reindex(years)
-        seasonal = pd.DataFrame({f: seasonal_values(c, f, a, b) for f, (a, b) in windows(iso).items()}, index=years)
+        seasonal = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(a, b + 1)]].mean(axis=1, skipna=False) for f, (a, b) in windows(iso).items()}, index=years)
         dx = seasonal.diff()
         all_dx = dx.copy()
         all_dy = isotope.reindex(years)['All'].diff()
@@ -311,7 +324,9 @@ def analyze(args):
             x = data.climate.to_numpy()
             y = data[GROUPS].to_numpy()
             beta, intercept = ols(x, y)
-            rr = np.array([pearsonr(x, y[:, g]).statistic for g in range(4)])
+            tests = [pearsonr(x, series, alternative='two-sided') for series in y.T]
+            rr = np.array([test.statistic for test in tests])
+            pp = np.array([test.pvalue for test in tests])
             for g in range(4):
                 np.testing.assert_allclose(np.polyfit(x, y[:, g], 1), [beta[g], intercept[g]], rtol=1e-10, atol=1e-10)
                 np.testing.assert_allclose(np.corrcoef(x, y[:, g])[0, 1], rr[g], atol=1e-12)
@@ -319,15 +334,15 @@ def analyze(args):
             point = contrast @ beta
             np.testing.assert_allclose(ols(x, y @ contrast.T)[0], point, atol=1e-10)
             ci = None
-            if factor in FACTORS:
+            if factor in FACTORS or factor in DISPLAY_FACTORS:
                 boot = bootstrap_slopes(xx.to_numpy(), dy.to_numpy(), indices)
                 ci = np.quantile(boot @ contrast.T, [0.025, 0.975], axis=0).T
             all_pair = pd.concat([all_dx[factor].rename('climate'), all_dy.rename('All')], axis=1).loc[first:last].dropna()
             assert len(all_pair) >= 30
-            all_corr = pearsonr(all_pair.climate, all_pair.All)
+            all_corr = pearsonr(all_pair.climate, all_pair.All, alternative='two-sided')
             all_result = {'r':float(all_corr.statistic), 'p':float(all_corr.pvalue),
                           'n':len(all_pair), 'years':all_pair.index.to_numpy()}
-            iso_result[factor] = {'x': x, 'y': y, 'years': data.index.to_numpy(), 'beta': beta, 'intercept': intercept, 'r': rr, 'n': len(data), 'contrasts': point, 'ci': ci, 'scale': scale, 'all':all_result}
+            iso_result[factor] = {'x': x, 'y': y, 'years': data.index.to_numpy(), 'beta': beta, 'intercept': intercept, 'r': rr, 'p': pp, 'n': len(data), 'contrasts': point, 'ci': ci, 'scale': scale, 'all':all_result}
             print(iso, label(iso, factor), 'n=', len(data), 'r=', np.round(rr, 3), 'slopes=', np.round(beta, 3), 'contrasts=', np.round(point, 3), 'CI=', None if ci is None else np.round(ci, 3), flush=True)
         result[iso] = iso_result
     return result
@@ -355,28 +370,35 @@ def main():
     print('Saved:', path)
 FULL_SCREEN = False
 def make_figure(results, args):
-    factors = ALL_FACTORS if FULL_SCREEN else FACTORS
-    fig, axes = plt.subplots(1, 1, figsize=(12.4, 13.5 if FULL_SCREEN else 8.2), squeeze=False)
+    factors = ALL_FACTORS if FULL_SCREEN else DISPLAY_FACTORS
+    fig, axes = plt.subplots(1, 2, figsize=(21.2, 13.5 if FULL_SCREEN else 11.65), squeeze=False)
     axes = axes.ravel()
-    fig.subplots_adjust(left=0.15, right=0.86, bottom=0.12 if FULL_SCREEN else 0.25, top=0.945 if FULL_SCREEN else 0.88, wspace=0.11)
+    fig.subplots_adjust(left=0.086, right=0.903, bottom=0.12 if FULL_SCREEN else 0.195, top=0.945 if FULL_SCREEN else 0.902, wspace=0.045)
     size = 14 if FULL_SCREEN else 21
     for panel, (ax, (iso, d)) in enumerate(zip(axes, results.items())):
+        ax.text(0, 1, f'({chr(97+panel)}) {SYMBOLS[iso]}', transform=ax.transAxes, fontsize=18)
         values = np.array([np.append(d[f]['r'], d[f]['all']['r']) for f in factors])
+        pvalues = np.array([np.append(d[f]['p'], d[f]['all']['p']) for f in factors])
         im = ax.imshow(values, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
         for i in range(len(factors)):
             for j in range(len(DISPLAY_GROUPS)):
-                ax.text(j, i, f'{values[i, j]:+.2f}', ha='center', va='center', fontsize=size, color='white' if abs(values[i, j]) >= 0.55 else '.1')
-        ax.set_xticks(range(len(DISPLAY_GROUPS)), ['$\\it{Picea}$\n$\\it{crassifolia}$\nLiving', '$\\it{Picea}$\n$\\it{crassifolia}$\nDead', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nLiving', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nDead', 'ALL'], fontsize=16)
+                color = '.1'
+                label = ax.text(j, i, f'{values[i, j]:+.2f}', ha='center', va='center',
+                                fontsize=size, color=color)
+                if pvalues[i, j] < ALPHA:
+                    ax.annotate('*', xy=(1.025, 0.99), xycoords=label, ha='left',
+                                va='top', fontsize=0.84 * size, color=color)
+        ax.set_xticks(range(len(DISPLAY_GROUPS)), ['$\\it{Picea}$\n$\\it{crassifolia}$\nLiving', '$\\it{Picea}$\n$\\it{crassifolia}$\nDead', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nLiving', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nDead', 'ALL'], fontsize=17)
         for tick, color in zip(ax.get_xticklabels(), DISPLAY_COLORS):
             tick.set_color(color)
-        ax.set_yticks(range(len(factors)), [f if f != 'TP' else 'TP (total)' for f in factors] if panel == 0 else [''] * len(factors), fontsize=17)
+        ax.set_yticks(range(len(factors)), factors if panel == 0 else [''] * len(factors), fontsize=17)
         ax.axvline(1.5, color='white', lw=2)
         ax.axvline(3.5, color='white', lw=2)
         ax.tick_params(length=0)
         for spine in ax.spines.values():
             spine.set_visible(False)
-    cax = fig.add_axes([0.90, 0.13 if FULL_SCREEN else 0.19, 0.012, 0.79 if FULL_SCREEN else 0.66])
-    fig.colorbar(im, cax=cax)
+    cax = fig.add_axes([0.922, axes[0].get_position().y0, 0.011, axes[0].get_position().height])
+    fig.colorbar(im, cax=cax, ticks=[-1, -.5, 0, .5, 1])
     cax.set_title('r', fontsize=18, pad=8)
     return fig
 if __name__ == '__main__':

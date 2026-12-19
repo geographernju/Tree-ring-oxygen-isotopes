@@ -215,8 +215,8 @@ def read_rwl(path):
     frame = pd.DataFrame(records)
     assert not frame.duplicated(['Core_ID', 'Year']).any()
     return frame
-RWL_NAME = '04. Helan_tree_ring_width.rwl'
-INVENTORY = Path('03. Helan_tree_and_core_inventory.csv')
+RWL_NAME = '2. Helan_width.rwl'
+INVENTORY = Path('1. Helan_samples.csv')
 def tree_widths(rwl, inventory):
     samples = pd.read_csv(inventory, dtype={'Sample': str}).set_index('Sample', verify_integrity=True).sort_index()
     if samples.index.tolist() != list('ABCDEFGHIJKLMNOP') or not samples.Tree_ID.is_unique:

@@ -1,12 +1,11 @@
-import sys
-sys.dont_write_bytecode = True
+import argparse
 from pathlib import Path
 def _standalone_figure_style():
-    import re
+    import os,json,re
     from pathlib import Path
     import matplotlib as mpl
     from matplotlib.text import Text
-    from matplotlib import font_manager
+    from matplotlib import font_manager,mathtext
     def configure_fonts():
         mpl.rcParams.update({'font.family':'Times New Roman','mathtext.fontset':'custom',
             'mathtext.rm':'Times New Roman','mathtext.it':'Times New Roman:italic',
@@ -69,6 +68,51 @@ def _standalone_figure_style():
         apply_fonts(fig)
         fig.canvas.draw()
         apply_fonts(fig)
+        audit_dir=os.environ.get('FIGURE_AUDIT_DIR')
+        if audit_dir:
+            fig.canvas.draw();renderer=fig.canvas.get_renderer();parser=mathtext.MathTextParser('path')
+            text_records=[];math_fonts=set()
+            for artist in fig.findobj(match=Text):
+                value=artist.get_text()
+                if not artist.get_visible() or not value:continue
+                if '$' in value:
+                    for line in value.splitlines():
+                        if '$' in line:
+                            parsed=parser.parse(line,prop=artist.get_fontproperties())
+                            math_fonts.update(glyph[0].postscript_name for glyph in parsed.glyphs)
+                text_records.append({'text':value,'family':artist.get_fontname(), 'fontsize':artist.get_fontsize(),
+                    'bounds':list(artist.get_window_extent(renderer).bounds)})
+            axes=[]
+            for ax in fig.axes:
+                arrays=[]
+                for artist in ax.images:
+                    value=artist.get_array()
+                    arrays.append(value.filled(float('nan')).tolist() if hasattr(value,'filled') else value.tolist())
+                axes.append({'position':list(ax.get_position().bounds),'title':ax.get_title(),
+                    'xlabel':ax.get_xlabel(),'ylabel':ax.get_ylabel(),'image_arrays':arrays,
+                    'texts':[t.get_text() for t in ax.texts],
+                    'legend_texts':[t.get_text() for t in ax.get_legend().texts] if ax.get_legend() else [],
+                    'geographic_ticks':getattr(ax, '_geographic_tick_policy', None),
+                    'xtick_marks':[bool(t.tick1line.get_visible()) for t in ax.xaxis.get_major_ticks()],
+                    'ytick_marks':[bool(t.tick1line.get_visible()) for t in ax.yaxis.get_major_ticks()],
+                    'top_tick_marks':[bool(t.tick2line.get_visible()) for t in ax.xaxis.get_major_ticks()],
+                    'right_tick_marks':[bool(t.tick2line.get_visible()) for t in ax.yaxis.get_major_ticks()],
+                    'xtick_directions':[t._tickdir for t in ax.xaxis.get_major_ticks()],
+                    'ytick_directions':[t._tickdir for t in ax.yaxis.get_major_ticks()],
+                    'is_map':hasattr(ax, 'projection'),
+                    'colorbar':getattr(ax, '_colorbar', None) is not None,
+                    'panel_labels':[{'text':t.get_text(), 'position':list(t.get_position()),
+                        'bounds':list(t.get_window_extent(renderer).bounds),
+                        'va':t.get_va(), 'ha':t.get_ha()}
+                        for t in ax.texts if re.match(r'^\([a-z]\)', t.get_text())],
+                    'xtick_labels':[{'text':t.get_text(), 'position':[float(v) for v in t.get_position()],
+                        'rotation':t.get_rotation(), 'ha':t.get_ha(), 'va':t.get_va()}
+                        for t in ax.get_xticklabels() if t.get_visible()],
+                    'ylabel_style':ax.yaxis.label.get_fontstyle(),
+                    'legend_fontsizes':[t.get_fontsize() for t in ax.get_legend().texts] if ax.get_legend() else []})
+            output=Path(audit_dir);output.mkdir(parents=True,exist_ok=True)
+            (output/(Path(path).stem+'.json')).write_text(json.dumps({'texts':text_records,
+                'math_fonts':sorted(math_fonts),'axes':axes},ensure_ascii=False,indent=2),encoding='utf-8')
         import io
         import numpy as np
         from matplotlib.image import imsave
@@ -111,285 +155,251 @@ def _standalone_figure_style():
                        labelsize=fontsize, pad=5)
         ax._geographic_tick_policy = {'left_labels':bool(left), 'bottom_labels':bool(bottom),
                                       'longitudes':xs, 'latitudes':ys}
-    return save_figure, set_geographic_ticks
-save_figure, set_geographic_ticks = _standalone_figure_style()
+    return save_figure,
+save_figure, = _standalone_figure_style()
 del _standalone_figure_style
-def _standalone_helan_series():
-    from pathlib import Path
-    import numpy as np
-    import pandas as pd
-    SOURCE_RELATIVE = Path('02. Helan_tree_ring_d18O_group_means.csv')
-    def load_helan_all(data_root, start_year=1961, end_year=2021):
-        path = Path(data_root) / SOURCE_RELATIVE
-        table = pd.read_csv(path, float_precision='round_trip')
-        if not {'Year', 'All'}.issubset(table.columns):
-            raise ValueError(f'Year and All columns are required: {path}')
-        years = pd.to_numeric(table['Year'], errors='raise')
-        if years.isna().any() or not np.isfinite(years).all() or not np.equal(years, np.floor(years)).all():
-            raise ValueError(f'Invalid calendar years: {path}')
-        if years.duplicated().any():
-            raise ValueError(f'Duplicate calendar years: {path}')
-        values = pd.to_numeric(table['All'], errors='raise')
-        if np.isinf(values).any():
-            raise ValueError(f'Infinite All values: {path}')
-        result = pd.Series(values.to_numpy(), index=years.astype(int).to_numpy(), name='Helan').sort_index()
-        result = result.reindex(range(start_year, end_year + 1))
-        result.index.name = 'Year'
-        result.attrs.update(source_file=str(path), source_column='All')
-        return result
-    return load_helan_all,
-load_helan_all, = _standalone_helan_series()
-del _standalone_helan_series
+def _standalone_cohort_style():
+    COHORTS = ['Picea crassifolia live', 'Picea crassifolia dead',
+               'Pinus tabuliformis live', 'Pinus tabuliformis dead']
+    SHORT_LABELS = ['Picea · Living', 'Picea · Dead', 'Pinus · Living', 'Pinus · Dead']
+    COLORS = ['#1565C0', '#E65100', '#2E7D32', '#8E24AA']
+    COLOR_BY_PAIR = {(sp, state): color for sp, state, color in zip(
+        ['Picea crassifolia', 'Picea crassifolia', 'Pinus tabuliformis', 'Pinus tabuliformis'],
+        ['Living', 'Dead', 'Living', 'Dead'], COLORS)}
+    def legend_label(species, state):
+        return r'$\mathit{' + species.replace(' ', r'\ ') + '}$ · ' + state
+    FULL_LABELS = [legend_label(species, state) for species, state in [
+        ('Picea crassifolia', 'Living'), ('Picea crassifolia', 'Dead'),
+        ('Pinus tabuliformis', 'Living'), ('Pinus tabuliformis', 'Dead')]]
+    return COLORS,
+COHORT_COLORS, = _standalone_cohort_style()
+del _standalone_cohort_style
 DATA_ROOT = Path('D:/data')
 RESULT_ROOT = Path('D:/result')
 MAP_ROOT = DATA_ROOT / 'Map'
-import argparse
+import sys
+sys.dont_write_bytecode = True
+import re
 import numpy as np
 import pandas as pd
-from scipy.stats import linregress, pearsonr
+from scipy.stats import pearsonr
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-BASE = Path(__file__).resolve().parent
-PRIMARY = [f'O{i}' for i in range(1, 17)]
 SPECIES = ['Picea crassifolia', 'Pinus tabuliformis']
-RAW_GROUPS = [s + ' ' + status for s in SPECIES for status in ['live', 'dead']]
-GROUPS = ['Helan composite']
-LABELS = ['Helan composite']
-COLORS = ['#287b83']
-HELON, HELAT = (105.912572, 38.735911)
-def configure():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--data-dir', type=Path, default=DATA_ROOT)
-    p.add_argument('--output-dir', type=Path, default=RESULT_ROOT)
-    p.add_argument('--diagnostics', action='store_true')
-    args = p.parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 23.8, 'axes.labelsize': 27.5, 'xtick.labelsize': 21.2, 'ytick.labelsize': 21.2, 'mathtext.fontset': 'custom', 'axes.unicode_minus': False, 'savefig.dpi': 400})
-    return args
-def calendar_table(path):
+GROUPS = [s + ' ' + state for s in SPECIES for state in ['live', 'dead']]
+DISPLAY_GROUPS = GROUPS + ['All']
+DISPLAY_COLORS = list(COHORT_COLORS) + ['#333333']
+FACTORS = []
+ALL_FACTORS = []
+ALPHA = 0.05
+DISPLAY_FACTORS = ('T2M', 'STL1', 'VPD', 'TP', 'SWVL1', 'RH', 'SPEI1', 'SPEI12', 'scPDSI')
+SYMBOLS = {'O': r'$\delta^{18}O$', 'C': r'$\delta^{13}C$'}
+LIVE, DEAD = ('#258476', '#c26b37')
+FONT_SCALE = 1.38
+SELECTED_WINDOW = None
+def windows(iso):
+    assert SELECTED_WINDOW is not None
+    return {f: SELECTED_WINDOW for f in ALL_FACTORS}
+def select_common_window(climate, isotopes):
+    global FACTORS, ALL_FACTORS
+    years = np.arange(1960, min([int(climate.index.max())] + [int(d.index.max()) for d in isotopes.values()]) + 1)
+    c = climate.reindex(years)
+    discovered = list(dict.fromkeys((m.group(1) for col in c.columns if (m := re.fullmatch('(.+)_M[0-9]{2}', col)))))
+    discovered = [f for f in discovered if all((f'{f}_M{m:02}' in c for m in range(4, 10)))]
+    changes = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(4, 10)]].mean(axis=1, skipna=False) for f in discovered}, index=years).diff()
+    outcomes = {iso: d.reindex(years)[GROUPS].diff() for iso, d in isotopes.items()}
+    eligible = np.logical_and.reduce([d.notna().all(axis=1).to_numpy() for d in [changes] + list(outcomes.values())])
+    assert eligible.sum() >= 30
+    scores = {}
+    directions = {}
+    for f in discovered:
+        correlations = [float(pearsonr(changes.loc[eligible, f], y.loc[eligible, g]).statistic) for y in outcomes.values() for g in GROUPS]
+        scores[f] = float(np.mean(np.abs(correlations)))
+        directions[f] = float(np.mean(correlations))
+    ALL_FACTORS = sorted(discovered, key=lambda f: (-scores[f], f))
+    predictor_corr = changes.loc[eligible].corr()
+    FACTORS = []
+    for f in ALL_FACTORS:
+        if f.startswith('STL') and any((g.startswith('STL') for g in FACTORS)):
+            continue
+        if any((abs(predictor_corr.at[f, g]) >= 0.9 for g in FACTORS)):
+            continue
+        FACTORS.append(f)
+        if len(FACTORS) == 6:
+            break
+    assert len(FACTORS) == 6
+    if 'RH' not in FACTORS:
+        FACTORS.append('RH')
+    display_order = ['STL1', 'T2M', 'VPD', 'RH', 'SPEI3', 'SPEI12', 'scPDSI']
+    priority = {f: i for i, f in enumerate(display_order)}
+    FACTORS.sort(key=lambda f: (directions[f] < 0, priority.get(f, 99), -scores[f], f))
+    if 'TP' not in FACTORS:
+        FACTORS.append('TP')
+    print('Apr-Sep screening; analysis starts in 1960. Ranked mean |r|:', [(f, round(scores[f], 6)) for f in ALL_FACTORS], flush=True)
+    print('Selected representative factors:', FACTORS, flush=True)
+    return ((4, 9), scores, pd.Index(years[eligible]))
+def label(iso, factor):
+    a, b = windows(iso)[factor]
+    months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+    return f'{factor} ({months[a - 1]}–{months[b - 1]})'
+def read_years(path):
     d = pd.read_csv(path, float_precision='round_trip')
+    d.columns = d.columns.str.strip()
     d = d.rename(columns={d.columns[0]: 'Year'})
     yy = pd.to_numeric(d.Year, errors='raise')
-    assert yy.notna().all() and np.equal(yy, np.floor(yy)).all() and (not yy.duplicated().any())
-    d.Year = yy.astype(int)
+    assert yy.notna().all() and (yy == np.floor(yy)).all() and (not yy.duplicated().any()), path
+    d['Year'] = yy.astype(int)
     d = d.set_index('Year').sort_index().apply(pd.to_numeric, errors='raise')
-    assert not np.isinf(d.to_numpy()).any()
+    assert not np.isinf(d.to_numpy()).any(), path
     return d
-def detrended_z(d):
-    result = d.copy()
-    for column in d:
-        observed = d[column].dropna()
-        fit = linregress(observed.index, observed.to_numpy())
-        resid = d[column] - fit.intercept - fit.slope * d.index.to_numpy()
-        result[column] = (resid - resid.mean()) / resid.std(ddof=1)
+def ols(x, y):
+    xc = x - x.mean()
+    yc = y - y.mean(axis=0)
+    beta = (xc[:, None] * yc).sum(axis=0) / (xc * xc).sum()
+    intercept = y.mean(axis=0) - x.mean() * beta
+    return (beta, intercept)
+def bootstrap_slopes(xfull, yfull, indices):
+    xb = xfull[indices]
+    yb = yfull[indices]
+    valid = np.isfinite(xb) & np.isfinite(yb).all(axis=2)
+    n = valid.sum(axis=1)
+    xx = np.where(valid, xb, 0.0)
+    yy = np.where(valid[:, :, None], yb, 0.0)
+    sx = xx.sum(axis=1)
+    sy = yy.sum(axis=1)
+    sxx = (xx * xx).sum(axis=1) - sx * sx / n
+    sxy = (xx[:, :, None] * yy).sum(axis=1) - sx[:, None] * sy / n[:, None]
+    assert (n >= 20).all() and (sxx > 0).all()
+    return sxy / sxx[:, None]
+def analyze(args):
+    global SELECTED_WINDOW
+    climate = read_years(args.source_dir / '3. Helan_climate.csv')
+    tp_months = [f'TP_M{month:02}' for month in range(4, 10)]
+    if not set(tp_months).issubset(climate.columns):
+        precipitation = {f'PRE_M{month:02}': f'TP_M{month:02}' for month in range(1, 13)}
+        if not all(f'PRE_M{month:02}' in climate for month in range(4, 10)):
+            raise ValueError('April–September precipitation requires complete TP or PRE monthly columns.')
+        climate = climate.drop(columns=[column for column in precipitation.values() if column in climate])
+        climate = climate.rename(columns=precipitation)
+    else:
+        climate = climate.drop(columns=[column for column in climate if re.fullmatch(r'PRE_M[0-9]{2}', column)])
+    paths = {'O': args.source_dir / 'O/2. Helan_d18O_means.csv',
+             'C': args.source_dir / 'C/4. Helan_d13C_Suess_means.csv'}
+    isotopes = {iso: read_years(path) for iso, path in paths.items()}
+    result = {}
+    for iso, path in paths.items():
+        isotope = isotopes[iso]
+        # Preserve the original oxygen sample even if carbon has different gaps.
+        SELECTED_WINDOW, _, eligible_years = select_common_window(climate, {iso: isotope})
+        print(iso, 'eligible years:', eligible_years.tolist())
+        assert set(DISPLAY_GROUPS).issubset(isotope.columns)
+        years = np.arange(1960, min(int(climate.index.max()), int(isotope.index.max())) + 1)
+        c = climate.reindex(years)
+        seasonal = pd.DataFrame({f: c[[f'{f}_M{m:02}' for m in range(a, b + 1)]].mean(axis=1, skipna=False) for f, (a, b) in windows(iso).items()}, index=years)
+        dx = seasonal.diff()
+        all_dx = dx.copy()
+        all_dy = isotope.reindex(years)['All'].diff()
+        dy = isotope.reindex(years)[GROUPS].diff()
+        eligible = pd.Series(np.isin(years, eligible_years), index=years)
+        assert dx.loc[eligible].notna().all().all() and dy.loc[eligible].notna().all().all()
+        selected = years[eligible]
+        assert len(selected) >= 30
+        first, last = (int(selected.min()), int(selected.max()))
+        dx = dx.loc[first:last].where(eligible, axis=0)
+        dy = dy.loc[first:last].where(eligible, axis=0)
+        assert args.block_length >= 1 and args.block_length < len(dx)
+        rng = np.random.default_rng(20261201)
+        nblocks = int(np.ceil(len(dx) / args.block_length))
+        starts = rng.integers(0, len(dx), size=(args.resamples, nblocks))
+        indices = ((starts[:, :, None] + np.arange(args.block_length)) % len(dx)).reshape(args.resamples, -1)[:, :len(dx)]
+        iso_result = {}
+        for factor in ALL_FACTORS:
+            raw = dx[factor].dropna()
+            mean, scale = (float(raw.mean()), float(raw.std(ddof=1)))
+            assert scale > 0
+            xx = (dx[factor] - mean) / scale
+            data = pd.concat([xx.rename('climate'), dy], axis=1).dropna()
+            x = data.climate.to_numpy()
+            y = data[GROUPS].to_numpy()
+            beta, intercept = ols(x, y)
+            tests = [pearsonr(x, series, alternative='two-sided') for series in y.T]
+            rr = np.array([test.statistic for test in tests])
+            pp = np.array([test.pvalue for test in tests])
+            for g in range(4):
+                np.testing.assert_allclose(np.polyfit(x, y[:, g], 1), [beta[g], intercept[g]], rtol=1e-10, atol=1e-10)
+                np.testing.assert_allclose(np.corrcoef(x, y[:, g])[0, 1], rr[g], atol=1e-12)
+            contrast = np.array([[-1, 1, 0, 0], [0, 0, -1, 1], [1, 0, -1, 0], [0, 1, 0, -1]])
+            point = contrast @ beta
+            np.testing.assert_allclose(ols(x, y @ contrast.T)[0], point, atol=1e-10)
+            ci = None
+            if factor in FACTORS or factor in DISPLAY_FACTORS:
+                boot = bootstrap_slopes(xx.to_numpy(), dy.to_numpy(), indices)
+                ci = np.quantile(boot @ contrast.T, [0.025, 0.975], axis=0).T
+            all_pair = pd.concat([all_dx[factor].rename('climate'), all_dy.rename('All')], axis=1).loc[first:last].dropna()
+            assert len(all_pair) >= 30
+            all_corr = pearsonr(all_pair.climate, all_pair.All, alternative='two-sided')
+            all_result = {'r':float(all_corr.statistic), 'p':float(all_corr.pvalue),
+                          'n':len(all_pair), 'years':all_pair.index.to_numpy()}
+            iso_result[factor] = {'x': x, 'y': y, 'years': data.index.to_numpy(), 'beta': beta, 'intercept': intercept, 'r': rr, 'p': pp, 'n': len(data), 'contrasts': point, 'ci': ci, 'scale': scale, 'all':all_result}
+            print(iso, label(iso, factor), 'n=', len(data), 'r=', np.round(rr, 3), 'slopes=', np.round(beta, 3), 'contrasts=', np.round(point, 3), 'CI=', None if ci is None else np.round(ci, 3), flush=True)
+        result[iso] = iso_result
     return result
-def pca(z):
-    assert z.notna().all().all()
-    u, s, vt = np.linalg.svd(z.to_numpy(float), full_matrices=False)
-    score = pd.Series(u[:, 0] * s[0], index=z.index, name='PC1')
-    if score.corr(z.mean(axis=1)) < 0:
-        score = -score
-        vt[0] *= -1
-    score = (score - score.mean()) / score.std(ddof=1)
-    explained = s * s / np.sum(s * s)
-    loading = pd.Series({c: score.corr(z[c]) for c in z}, name='Loading_r')
-    return (score, explained, loading)
-def helan_composite(folder):
-    return load_helan_all(folder, 1960, 2024).to_frame('Helan composite')
-def paired_result(x, y):
-    pair = pd.concat([x.rename('x'), y.rename('y')], axis=1).dropna()
-    if len(pair) < 20:
-        raise ValueError('At least 20 actual overlapping years required')
-    z = detrended_z(pair)
-    return dict(r=float(z.x.corr(z.y)), n=len(pair), start=int(pair.index.min()), end=int(pair.index.max()), years=pair.index, z=z)
-def correlation_groups(all_series, positions, threshold=0.4):
-    from scipy.cluster.hierarchy import linkage, fcluster
-    from scipy.spatial.distance import squareform
-    labels = list(all_series.columns)
-    corr = pd.DataFrame(index=labels, columns=labels, dtype=float)
-    for i, a in enumerate(labels):
-        for b in labels[i:]:
-            value = paired_result(all_series[a], all_series[b])['r']
-            corr.loc[a, b] = corr.loc[b, a] = value
-    distance = np.maximum(0, 1 - corr.to_numpy())
-    np.fill_diagonal(distance, 0)
-    tree = linkage(squareform(distance, checks=False), method='average')
-    assigned = fcluster(tree, 1 - threshold, criterion='distance')
-    clusters = [[label for label, g in zip(labels, assigned) if g == key] for key in sorted(set(assigned))]
-    eligible = [group for group in clusters if len(group) >= 3 and len(all_series[group].dropna()) >= 30]
-    eligible.sort(key=lambda group: (float(positions.loc[group, 'Longitude'].mean()), tuple((labels.index(x) for x in group))))
-    return (eligible, corr, clusters, tree)
-def extract_mode(all_series, members):
-    core = all_series[members].dropna()
-    if len(core) < 20:
-        raise ValueError('Too few actual shared years for group mode')
-    z = detrended_z(core)
-    score, explained, loadings = pca(z)
-    return dict(members=list(members), core=core, z=z, score=score, explained=explained, loadings=loadings)
-def read_regional_series(path, labels):
-    frame = pd.read_csv(path, float_precision='round_trip').set_index('Year', verify_integrity=True)
-    if set(frame.columns) != set(labels):
-        raise ValueError(f'Expected one column for each site O1–O16 in {path}')
-    if not pd.api.types.is_integer_dtype(frame.index.dtype):
-        raise ValueError(f'Expected integer years in {path}')
-    values = frame.loc[:, list(labels)].apply(pd.to_numeric, errors='raise').sort_index()
-    if np.isinf(values.to_numpy()).any():
-        raise ValueError(f'Infinite value in {path}')
-    return values
-def load(folder):
-    meta = pd.read_csv(folder / '08. regional_tree_ring_d18O_sites.csv', keep_default_na=False).set_index('map_label', verify_integrity=True)
-    if set(meta.index) != set(PRIMARY):
-        raise ValueError('Expected station metadata for O1–O16')
-    regional = read_regional_series(folder / '09. regional_tree_ring_d18O_series.csv', PRIMARY)
-    all_series = regional.reindex(range(1961, 2022))
-    composite = helan_composite(folder)
-    all_series['Helan'] = composite['Helan composite'].reindex(all_series.index)
-    all_series.index.name = 'Year'
-    positions = meta.loc[PRIMARY, ['longitude', 'latitude']].astype(float).rename(columns={'longitude': 'Longitude', 'latitude': 'Latitude'})
-    positions.loc['Helan'] = [HELON, HELAT]
-    found, corr, clusters, tree = correlation_groups(all_series, positions)
-    palette = ['#287eaa', '#c77d36', '#35866a', '#9966a0', '#c6505e', '#6f7793']
-    regional = []
-    membership = pd.Series('Unassigned', index=all_series.columns, name='Group')
-    for i, members in enumerate(found):
-        group = extract_mode(all_series, members)
-        group.update(id=f'G{i + 1}', color=palette[i % len(palette)])
-        reference = [label for label in members if label != 'Helan']
-        group['reference'] = extract_mode(all_series, reference)
-        group['coupling_full'] = paired_result(group['reference']['score'], all_series.Helan)
-        membership.loc[members] = group['id']
-        regional.append(group)
-    if not regional:
-        raise ValueError('No groups meet the stated criteria')
-    scores = pd.DataFrame({group['id']: group['score'] for group in regional})
-    common = pd.concat([scores, all_series.Helan], axis=1).dropna().index
-    assert len(common) >= 20
-    for group in regional:
-        group['coupling_common'] = paired_result(group['reference']['score'].reindex(common), all_series.Helan.reindex(common))
-    pair_n = pd.DataFrame(index=all_series.columns, columns=all_series.columns, dtype=int)
-    pair_periods = []
-    for i, a in enumerate(all_series):
-        for b in list(all_series)[i:]:
-            result = paired_result(all_series[a], all_series[b])
-            pair_n.loc[a, b] = pair_n.loc[b, a] = result['n']
-            pair_periods.append(dict(A=a, B=b, r=result['r'], N=result['n'], Start=result['start'], End=result['end']))
-    return dict(meta=meta, all_series=all_series, positions=positions, composite_table=composite, regional_groups=regional, scores=scores, common=common, membership=membership, pair_r=corr, pair_n=pair_n, pair_periods=pair_periods, clusters=clusters, linkage=tree, helan_full_z=detrended_z(all_series[['Helan']]).Helan)
-def network_diagnostics(folder, r):
-    print('All clustering inputs:', r['all_series'].columns.tolist())
-    print('Membership:', r['membership'].to_dict())
-    print('Common comparison years:', r['common'].tolist())
-    for threshold in [0.35, 0.4, 0.45, 0.5]:
-        groups, _, _, _ = correlation_groups(r['all_series'], r['positions'], threshold)
-        print('Threshold sensitivity:', threshold, groups)
-    for group in r['regional_groups']:
-        print(group['id'], group['members'], 'period', group['score'].index.min(), group['score'].index.max(), len(group['score']), 'PC1 explained', group['explained'][0], 'loadings', group['loadings'].to_dict())
-        print('Helan comparison excludes Helan from reference PC1:', group['reference']['members'])
-        for key in ['coupling_full', 'coupling_common']:
-            result = group[key]
-            print(key, result['start'], result['end'], result['n'], result['r'])
-        years = group['core'].index
-        mid = (int(years.min()) + int(years.max())) // 2
-        for lo, hi in [(int(years.min()), mid), (mid + 1, int(years.max()))]:
-            zz = detrended_z(group['core'].loc[lo:hi])
-            cc = zz.corr().to_numpy()
-            pairs = cc[np.triu_indices(len(zz.columns), 1)]
-            _, ev, loads = pca(zz)
-            print('Split coherence:', lo, hi, 'mean/min r', pairs.mean(), pairs.min(), 'PC1', ev[0], 'min loading', loads.min())
-        for label in group['members']:
-            trial = extract_mode(r['all_series'], [x for x in group['members'] if x != label])
-            result = paired_result(trial['score'], group['score'])
-            print('Leave-one-out:', group['id'], label, 'agreement', result['r'])
-    print('Helan full observed years:', r['all_series'].Helan.count())
-    print('Actual pairwise periods:', pd.DataFrame(r['pair_periods']).to_string(index=False))
-def diagnostics(folder, r):
-    network_diagnostics(folder, r)
 def clean(ax):
     ax.spines[['top', 'right']].set_visible(False)
     ax.tick_params(direction='out')
-def draw(args, r):
-    import cartopy.crs as ccrs
-    import cartopy.io.shapereader as shp
-    from matplotlib.ticker import FixedLocator
-    fig = plt.figure(figsize=(20, 8.6))
-    ax = fig.add_axes([0.045, 0.15, 0.466, 0.69], projection=ccrs.PlateCarree())
-    ax.set_extent([96, 118, 32, 46])
-    for filename, color, width in [('ne_110m_admin_0_boundary_lines_land.shp', '.35', 0.7), ('china_province_boundaries.shp', '.5', 0.45)]:
-        ax.add_geometries(shp.Reader(args.data_dir / 'Map' / filename).geometries(), ccrs.PlateCarree(), facecolor='none', edgecolor=color, linewidth=width, zorder=1)
-    set_geographic_ticks(ax, [96, 100, 104, 108, 112, 116], [32, 36, 40, 44], fontsize=20)
-    pos = r['positions']
-    palette = {g['id']: g['color'] for g in r['regional_groups']}
-    palette['Unassigned'] = '#b8b8b8'
-    for label in pos.index:
-        row = pos.loc[label]
-        marker = ax.scatter(row.Longitude, row.Latitude, c=palette[r['membership'][label]], s=110, edgecolors='.25', linewidths=0.6, transform=ccrs.PlateCarree(), zorder=3)
-        if label == 'Helan':
-            marker.set_gid('helan-group-member')
-    handles = [Line2D([], [], marker='o', ls='none', mfc=g['color'], mec='.25', ms=8, label=g['id'] + ': ' + ', '.join(g['members'])) for g in r['regional_groups']]
-    handles.append(Line2D([], [], marker='o', ls='none', mfc=palette['Unassigned'], mec='.25', ms=8, label='Unassigned'))
-    ax.legend(handles=handles, loc='upper left', frameon=True, fontsize=20.0)
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    from matplotlib.transforms import Bbox
-    trans = ccrs.PlateCarree()._as_mpl_transform(ax)
-    centers = trans.transform(pos[['Longitude', 'Latitude']].to_numpy())
-    occupied = [Bbox.from_bounds(x - 8, y - 8, 16, 16) for x, y in centers]
-    occupied.append(ax.get_legend().get_window_extent(renderer).expanded(1.02, 1.04))
-    hx, hy = trans.transform([[HELON, HELAT]])[0]
-    occupied.append(Bbox.from_bounds(hx - 12, hy - 12, 24, 24))
-    offsets = [(6, 9), (6, -12), (-6, 9), (-6, -12), (20, 18), (-20, 18), (22, -20), (-22, -20), (0, 28), (0, -28)]
-    for row in pos.itertuples():
-        choices = []
-        for dx, dy in offsets:
-            text = ax.annotate(row.Index, (row.Longitude, row.Latitude), xycoords=trans, xytext=(dx, dy), textcoords='offset points', ha='left' if dx >= 0 else 'right', va='center', fontsize=20.0)
-            box = text.get_window_extent(renderer).expanded(1.1, 1.15)
-            outside = not (ax.bbox.x0 <= box.x0 and box.x1 <= ax.bbox.x1 and (ax.bbox.y0 <= box.y0) and (box.y1 <= ax.bbox.y1))
-            score = 10000 * (sum((box.overlaps(b) for b in occupied)) + int(outside)) + dx * dx + dy * dy
-            choices.append((score, dx, dy, box))
-            text.remove()
-        _, dx, dy, box = min(choices, key=lambda v: v[0])
-        occupied.append(box)
-        ax.annotate(row.Index, (row.Longitude, row.Latitude), xycoords=trans, xytext=(dx, dy), textcoords='offset points', ha='left' if dx >= 0 else 'right', va='center', fontsize=20.0, color='black', zorder=7, bbox=dict(facecolor='white', edgecolor='none', alpha=0.7, pad=0.2), arrowprops=dict(arrowstyle='-', color='.45', lw=0.5, shrinkA=2, shrinkB=4))
-    ax.text(0, 1.035, '(a) Correlation groups', transform=ax.transAxes, fontsize=31.2)
-    other = fig.add_axes([0.59, 0.15, 0.2967, 0.69])
-    order = [label for g in r['regional_groups'] for label in g['members']] + r['membership'][r['membership'].eq('Unassigned')].index.tolist()
-    corr = r['pair_r'].loc[order, order].to_numpy()
-    artist = other.imshow(corr, cmap='RdBu_r', vmin=-1, vmax=1, aspect='equal')
-    labels = order
-    other.set_xticks(range(len(labels)), labels, rotation=90, ha='center', va='top', rotation_mode='default', fontsize=20.0)
-    other.tick_params(axis='x', pad=7)
-    other.set_yticks(range(len(labels)), labels, fontsize=20.0)
-    other.tick_params(length=0)
-    from matplotlib.patches import Rectangle
-    offset = 0
-    for group in r['regional_groups']:
-        n = len(group['members'])
-        other.add_patch(Rectangle((offset - 0.5, offset - 0.5), n, n, fill=False, edgecolor=group['color'], lw=2.4, zorder=5))
-        offset += n
-    for tick, label in zip(other.get_xticklabels(), labels):
-        tick.set_color(palette[r['membership'][label]])
-    for tick, label in zip(other.get_yticklabels(), labels):
-        tick.set_color(palette[r['membership'][label]])
-    for i in range(len(labels)):
-        for j in range(len(labels)):
-            other.text(j, i, f'{corr[i, j]:.2f}', ha='center', va='center', fontsize=12, color='white' if abs(corr[i, j]) > 0.58 else '.18')
-    other.set_xticks(np.arange(-0.5, len(labels), 1), minor=True)
-    other.set_yticks(np.arange(-0.5, len(labels), 1), minor=True)
-    other.set_xlim(-0.5, len(labels)-0.5)
-    other.set_ylim(len(labels)-0.5, -0.5)
-    other.grid(which='minor', color='white', lw=0.7)
-    other.tick_params(which='minor', length=0)
-    other.text(0, 1.035, '(b) Correlation (r)', transform=other.transAxes, fontsize=31.2)
-    bar = fig.colorbar(artist, cax=fig.add_axes([0.91, 0.20, 0.012, 0.58]), ticks=[-1, -0.5, 0, 0.5, 1])
-    bar.ax.set_title('r', fontsize=28.8, pad=10)
-    save_figure(fig, args.output_dir / 'Fig. 4.png')
-    plt.close(fig)
 def main():
-    args = configure()
-    r = load(args.data_dir)
-    draw(args, r)
-    if args.diagnostics:
-        diagnostics(args.data_dir, r)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-dir', type=Path, default=Path('D:/data'))
+    parser.add_argument('--output-dir', type=Path, default=RESULT_ROOT)
+    parser.add_argument('--block-length', type=int, default=5)
+    parser.add_argument('--resamples', type=int, default=5000)
+    args = parser.parse_args()
+    assert args.resamples >= 1000
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 15.5, 'mathtext.fontset': 'custom'})
+    results = analyze(args)
+    fig = make_figure(results, args)
+    fig.canvas.draw()
+    for text_artist in fig.findobj(match=matplotlib.text.Text):
+        text_artist.set_fontsize(text_artist.get_fontsize() * FONT_SCALE)
+    path = args.output_dir / (Path(__file__).stem + '.png')
+    save_figure(fig, path, dpi=300, facecolor='white')
+    plt.close(fig)
+    print('Saved:', path)
+FULL_SCREEN = False
+def make_figure(results, args):
+    factors = ALL_FACTORS if FULL_SCREEN else DISPLAY_FACTORS
+    fig, axes = plt.subplots(1, 2, figsize=(21.2, 13.5 if FULL_SCREEN else 10.15), squeeze=False)
+    axes = axes.ravel()
+    fig.subplots_adjust(left=0.086, right=0.903, bottom=0.12 if FULL_SCREEN else 0.224, top=0.945 if FULL_SCREEN else 0.888, wspace=0.045)
+    size = 14 if FULL_SCREEN else 21
+    for panel, (ax, (iso, d)) in enumerate(zip(axes, results.items())):
+        ax.text(0, 1, f'({chr(97+panel)}) {SYMBOLS[iso]}', transform=ax.transAxes, fontsize=18)
+        values = np.array([np.append(d[f]['r'], d[f]['all']['r']) for f in factors])
+        pvalues = np.array([np.append(d[f]['p'], d[f]['all']['p']) for f in factors])
+        im = ax.imshow(values, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
+        for i in range(len(factors)):
+            for j in range(len(DISPLAY_GROUPS)):
+                color = '.1'
+                label = ax.text(j, i, f'{values[i, j]:+.2f}', ha='center', va='center',
+                                fontsize=size, color=color)
+                if pvalues[i, j] < ALPHA:
+                    ax.annotate('*', xy=(1.025, 0.99), xycoords=label, ha='left',
+                                va='top', fontsize=0.84 * size, color=color)
+        ax.set_xticks(range(len(DISPLAY_GROUPS)), ['$\\it{Picea}$\n$\\it{crassifolia}$\nLiving', '$\\it{Picea}$\n$\\it{crassifolia}$\nDead', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nLiving', '$\\it{Pinus}$\n$\\it{tabuliformis}$\nDead', 'ALL'], fontsize=17)
+        for tick, color in zip(ax.get_xticklabels(), DISPLAY_COLORS):
+            tick.set_color(color)
+        ax.set_yticks(range(len(factors)), factors if panel == 0 else [''] * len(factors), fontsize=17)
+        ax.axvline(1.5, color='white', lw=2)
+        ax.axvline(3.5, color='white', lw=2)
+        ax.tick_params(length=0)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+    cax = fig.add_axes([0.922, axes[0].get_position().y0, 0.011, axes[0].get_position().height])
+    fig.colorbar(im, cax=cax, ticks=[-1, -.5, 0, .5, 1])
+    cax.set_title('r', fontsize=18, pad=8)
+    return fig
 if __name__ == '__main__':
     main()

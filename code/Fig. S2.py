@@ -189,9 +189,9 @@ def _standalone_helan_series():
     from pathlib import Path
     import numpy as np
     import pandas as pd
-    SOURCE_RELATIVE = Path('02. Helan_tree_ring_d18O_group_means.csv')
-    def load_helan_all(data_root, start_year=1961, end_year=2021):
-        path = Path(data_root) / SOURCE_RELATIVE
+    SOURCE_RELATIVE = Path('O/2. Helan_d18O_means.csv')
+    def load_helan_all(data_root, start_year=1961, end_year=2021, source=SOURCE_RELATIVE):
+        path = Path(data_root) / source
         table = pd.read_csv(path, float_precision='round_trip')
         if not {'Year', 'All'}.issubset(table.columns):
             raise ValueError(f'Year and All columns are required: {path}')
@@ -275,11 +275,11 @@ def map_axis(fig, position, args, label, extent=[65, 145, 10, 55]):
     ax = fig.add_subplot(*position, projection=ccrs.PlateCarree()) if isinstance(position, tuple) else fig.add_subplot(position, projection=ccrs.PlateCarree())
     ax.set_extent(extent, crs=ccrs.PlateCarree())
     ax.set_facecolor('#f1f1f1')
-    for file, width, color in [('ne_110m_coastline.shp', 0.65, '.3'), ('ne_110m_admin_0_boundary_lines_land.shp', 0.55, '.35'), ('china_province_boundaries.shp', 0.35, '.5')]:
+    for file, width, color in [('coastline.shp', 0.65, '.3'), ('borders.shp', 0.55, '.35'), ('provinces.shp', 0.35, '.5')]:
         ax.add_geometries(shp.Reader(args.data_dir / 'Map' / file).geometries(), ccrs.PlateCarree(), facecolor='none', edgecolor=color, linewidth=width, zorder=4)
-    set_geographic_ticks(ax, [60, 80, 100, 120, 140], [10, 20, 30, 40, 50], fontsize=21.2)
-    draw_helan_site(ax, size=230, zorder=9, label=True, fontsize=20)
-    ax.text(0, 1.02, label, transform=ax.transAxes, va='bottom', fontsize=25.0, zorder=10)
+    set_geographic_ticks(ax, [60, 80, 100, 120, 140], [10, 20, 30, 40, 50], fontsize=28)
+    draw_helan_site(ax, size=310, zorder=9, label=True, fontsize=27)
+    ax.text(0, 1.02, label, transform=ax.transAxes, va='bottom', fontsize=32, zorder=10)
     return ax
 def shade(ax, ds, stats, field='r', bound=1, cmap='RdBu_r', dots=True):
     artist = ax.pcolormesh(ds.longitude, ds.latitude, stats[field], cmap=cmap, vmin=-bound, vmax=bound, shading='auto', transform=ccrs.PlateCarree(), zorder=1)
@@ -323,7 +323,7 @@ def coarse(values, wy, wx):
 def growing_season_field(path, name):
     with xr.open_dataset(path, cache=False) as ds:
         time = 'valid_time' if 'valid_time' in ds.dims else 'time'
-        dates = (pd.DatetimeIndex(ds[time].values) if time == 'valid_time'
+        dates = (pd.DatetimeIndex(ds[time].values) if np.issubdtype(ds[time].dtype, np.datetime64)
                  else pd.to_datetime(ds[time].values.astype(str), format='%Y%m'))
         months = pd.date_range('1961-01-01', '2021-12-01', freq='MS')
         months = months[(months.month >= 4) & (months.month <= 9)]
@@ -355,7 +355,12 @@ def growing_season_field(path, name):
         result = (shaped * weights).sum(axis=1) / weights.sum(axis=1)
         return xr.DataArray(result, dims=('Year','latitude','longitude'),
                             coords={'Year':YEARS,'latitude':LAT,'longitude':LON}, name=name)
+CARBON_SOURCE = Path('C/4. Helan_d13C_Suess_means.csv')
+CARBON_FACTORS = ('STL1', 'SPEI12', 'scPDSI')
 SOURCES = {
+    'STL1': ('ERA5/soil.nc', 'stl1'),
+    'SPEI12': ('SPEI/SPEI2025month/SPEI_0.5deg.nc', 'SPEI12'),
+    'scPDSI': ('scPDSI/scPDSI2024.nc', 'scpdsi'),
     'SPEI1': ('SPEI/SPEI2025month/SPEI_0.5deg.nc', 'SPEI1'),
     'SWVL1': ('ERA5/soil.nc', 'swvl1'),
     'T2M': ('ERA5/mixed.nc', 't2m'),
@@ -365,9 +370,9 @@ PANELS = [('T2M', 'T2M'),
           ('precip', 'TP'),
           ('SWVL1', 'SWVL1'),
           ('RH', 'RH'),
-          ('SPEI1', 'SPEI1')]
+          ('SPEI1', 'SPEI1')] + [(name, name) for name in CARBON_FACTORS]
 def read_fields(folder, raw_dir=RAW_ROOT):
-    path = folder / '11. regional_seasonal_climate_and_circulation.nc'
+    path = folder / '4. Climate_circulation.nc'
     with xr.open_dataset(path) as ds:
         if ds.attrs.get('version') != 'regional-circulation-v1':
             raise ValueError(f'Unexpected seasonal product: {path}')
@@ -383,22 +388,27 @@ def prepare(folder, raw_dir=RAW_ROOT):
     series = load_helan_all(folder, 1961, 2021)
     if series.isna().any():
         raise ValueError('Expected a complete Helan All series for 1961-2021')
+    carbon = load_helan_all(folder, 1961, 2021, source=CARBON_SOURCE)
+    if carbon.isna().any():
+        raise ValueError('Incomplete Helan carbon series for 1961-2021')
     fields = read_fields(folder, raw_dir)
-    stats = {name: field_stats(series, fields[name]) for name, _ in PANELS}
+    stats = {name: field_stats(carbon if name in CARBON_FACTORS else series, fields[name]) for name, _ in PANELS}
     return fields, stats
 def draw(args, fields, stats):
-    fig = plt.figure(figsize=(19.2, 16.9))
-    grid = fig.add_gridspec(3, 2, left=0.068, right=0.909, bottom=0.059,
-                            top=0.946, wspace=0.055, hspace=0.205)
+    fig = plt.figure(figsize=(27.6, 17.35))
+    grid = fig.add_gridspec(3, 3, left=0.056, right=0.914, bottom=0.061,
+                            top=0.929, wspace=0.070, hspace=0.265)
     axes = []
     for k, (name, label) in enumerate(PANELS):
-        ax = map_axis(fig, grid[k // 2, k % 2], args, f'({chr(97+k)}) {label}')
+        symbol = r'$\delta^{13}C$' if name in CARBON_FACTORS else r'$\delta^{18}O$'
+        ax = map_axis(fig, grid[k // 3, k % 3], args, f'({chr(97+k)}) {symbol} vs {label}')
         axes.append(ax)
         artist = shade(ax, fields, stats[name])
     low, high = axes[-1].get_position().y0, axes[0].get_position().y1
-    bar = fig.colorbar(artist, cax=fig.add_axes([0.929, low, 0.012, high-low]),
+    bar = fig.colorbar(artist, cax=fig.add_axes([0.931, low, 0.012, high-low]),
                        ticks=[-1, -0.5, 0, 0.5, 1])
-    bar.set_label('r', fontsize=28.8)
+    bar.ax.tick_params(labelsize=28)
+    bar.set_label('r', fontsize=32)
     path = args.output_dir / (Path(__file__).stem + '.png')
     save_figure(fig, path)
     plt.close(fig)

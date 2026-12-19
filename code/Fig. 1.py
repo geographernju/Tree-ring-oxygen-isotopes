@@ -133,7 +133,14 @@ def _standalone_figure_style():
         content = rgba[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
         pad = max(1, round(content.shape[1] * margin_fraction))
         canvas = np.pad(content, ((pad, pad), (pad, pad), (0, 0)), constant_values=255)
-        imsave(path, canvas, format='png', dpi=dpi, origin='upper')
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile(dir=path.parent, suffix='.png', delete=False) as stream:
+            tmp=Path(stream.name)
+        try:
+            imsave(tmp, canvas, format='png', dpi=dpi, origin='upper')
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
     def set_geographic_ticks(ax, longitudes, latitudes, fontsize=18.8):
         import numpy as np
         import cartopy.crs as ccrs
@@ -176,76 +183,32 @@ import cartopy.crs as ccrs
 ROOT = RESULT_ROOT
 DATA = MAP_ROOT
 LAND_COVER = DATA / 'land_cover.nc'
-SITE_METADATA = DATA_ROOT / '08. regional_tree_ring_d18O_sites.csv'
-MONSOON_BOUNDARY = Path('D:/data/Map/monsoon_boundary_smooth.shp')
+MONSOON_BOUNDARY = Path('D:/data/Map/monsoon.shp')
 EXTENT = [96.0, 118.0, 32.0, 46.0]
-LATITUDE_TICKS = list(range(32, 47, 2))
+LATITUDE_TICKS = list(range(32, 47, 4))
 LONGITUDE_TICKS = [96, 100, 104, 108, 112, 116]
 INSET_EXTENT = [60, 150, 0, 65]
 STUDY_LON, STUDY_LAT = (105.912572, 38.735911)
 COLORS = ['#9fc497', '#d0dc9d', '#e9d68c', '#dcc29f', '#80b8d5']
 CLASSES = {'Forest': [50, 60, 61, 62, 70, 71, 72, 80, 81, 82, 90, 100, 160, 170], 'Grassland': [40, 110, 120, 121, 122, 130, 140, 180], 'Cropland': [10, 11, 12, 20, 30, 190], 'Desert': [150, 151, 152, 153, 200, 201, 202], 'Water': [210]}
-O_COLOR = '#176ba0'
 def inside(lon, lat):
     return EXTENT[0] <= lon <= EXTENT[1] and EXTENT[2] <= lat <= EXTENT[3]
 def load_vector(layer):
     return gpd.read_file(DATA / 'map_layers.gpkg', layer=layer).to_crs('EPSG:4326')
-def prepare_sites():
-    sites = pd.read_csv(SITE_METADATA, usecols=['map_label', 'longitude', 'latitude'])
-    sites = sites.rename(columns={'map_label': 'Label', 'longitude': 'Longitude', 'latitude': 'Latitude'})
-    if sites.isna().any().any() or not sites.apply(lambda row: inside(row.Longitude, row.Latitude), axis=1).all():
-        raise ValueError('Missing or out-of-range station coordinates')
-    sites = sites.sort_values(['Longitude', 'Latitude']).reset_index(drop=True)
-    if sites.Label.tolist() != [f'O{i}' for i in range(1, 17)]:
-        raise ValueError('Expected O1–O16 ordered from west to east')
-    return sites
 def landcover(ax):
     with xr.open_dataset(LAND_COVER) as dataset:
         da = dataset.land_cover
         ax.pcolormesh(da.lon.values, da.lat.values, da.values, cmap=ListedColormap(COLORS), norm=BoundaryNorm(np.arange(-0.5, 5.5), 5), transform=ccrs.PlateCarree(), shading='auto', rasterized=True, zorder=0)
-def label_sites(fig, ax, sites):
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    trans = ccrs.PlateCarree()._as_mpl_transform(ax)
-    centers = trans.transform(sites[['Longitude', 'Latitude']].to_numpy())
-    study = trans.transform([[STUDY_LON, STUDY_LAT]])[0]
-    marker_boxes = []
-    from matplotlib.transforms import Bbox
-    city_positions = np.array([(x, y) for _, x, y in CAPITALS if inside(x, y)])
-    city_centers = trans.transform(city_positions)
-    for x, y in np.vstack([centers, study, city_centers]):
-        marker_boxes.append(Bbox.from_bounds(x - 9, y - 9, 18, 18))
-    occupied = [t.get_window_extent(renderer).expanded(1.08, 1.12) for t in ax.texts]
-    occupied.append(Bbox.from_bounds(ax.bbox.x0, ax.bbox.y1 - ax.bbox.height * 0.34, ax.bbox.width * 0.32, ax.bbox.height * 0.34))
-    if ax.get_legend() is not None:
-        occupied.append(ax.get_legend().get_window_extent(renderer))
-    offsets = [(9, 8), (9, -12), (-9, 8), (-9, -12), (16, 19), (-16, 19), (19, -23), (-19, -23), (35, 7), (-35, 7), (4, 35), (4, -35), (45, 27), (-45, -27)]
-    manual_offsets = {}
-    for (_, row), (x, y) in zip(sites.iterrows(), centers):
-        best = None
-        candidates = [manual_offsets[row.Label]] if row.Label in manual_offsets else offsets
-        for dx, dy in candidates:
-            t = ax.annotate(row.Label, (row.Longitude, row.Latitude), xycoords=trans, xytext=(dx, dy), textcoords='offset points', ha='center' if dx == 0 else 'left' if dx > 0 else 'right', va='center', fontsize=14.0, color=O_COLOR, fontweight='bold', zorder=15, bbox=dict(facecolor='white', alpha=0.84, edgecolor='none', pad=0.7))
-            box = t.get_window_extent(renderer).expanded(1.12, 1.18)
-            overlap = sum((box.overlaps(b) for b in occupied + marker_boxes))
-            outside = not (ax.bbox.x0 <= box.x0 and box.x1 <= ax.bbox.x1 and (ax.bbox.y0 <= box.y0) and (box.y1 <= ax.bbox.y1))
-            score = (overlap + int(outside)) * 10000 + dx * dx + dy * dy
-            if best is None or score < best[0]:
-                best = (score, dx, dy, box)
-            t.remove()
-        _, dx, dy, box = best
-        t = ax.annotate(row.Label, (row.Longitude, row.Latitude), xycoords=trans, xytext=(dx, dy), textcoords='offset points', ha='center' if dx == 0 else 'left' if dx > 0 else 'right', va='center', fontsize=14.0, color=O_COLOR, fontweight='bold', zorder=15, bbox=dict(facecolor='white', alpha=0.86, edgecolor='none', pad=0.7), arrowprops=dict(arrowstyle='-', color='.35', lw=0.55, shrinkA=2, shrinkB=5))
-        occupied.append(box)
 CAPITALS = [('Beijing', 116.4074, 39.9042), ('Tianjin', 117.2, 39.1333), ('Shijiazhuang', 114.5149, 38.0428), ('Taiyuan', 112.5492, 37.857), ('Hohhot', 111.7492, 40.8427), ('Shenyang', 123.4315, 41.8057), ('Changchun', 125.3235, 43.8171), ('Harbin', 126.6424, 45.7567), ('Shanghai', 121.4737, 31.2304), ('Nanjing', 118.7969, 32.0603), ('Hangzhou', 120.1551, 30.2741), ('Hefei', 117.2272, 31.8206), ('Fuzhou', 119.2965, 26.0745), ('Nanchang', 115.8582, 28.6829), ('Jinan', 117.1201, 36.6512), ('Zhengzhou', 113.6254, 34.7466), ('Wuhan', 114.3054, 30.5931), ('Changsha', 112.9388, 28.2282), ('Guangzhou', 113.2644, 23.1291), ('Nanning', 108.3669, 22.817), ('Haikou', 110.3312, 20.031), ('Chongqing', 106.5516, 29.563), ('Chengdu', 104.0665, 30.5728), ('Guiyang', 106.6302, 26.647), ('Kunming', 102.8329, 24.8801), ('Lhasa', 91.1322, 29.6604), ("Xi'an", 108.9398, 34.3416), ('Lanzhou', 103.8343, 36.0611), ('Xining', 101.7782, 36.6171), ('Yinchuan', 106.2309, 38.4872), ('Urumqi', 87.6168, 43.8256), ('Taipei', 121.5654, 25.033)]
 STUDY_COLOR = '#67458c'
 def precipitation_boundaries():
-    rain = gpd.read_file(DATA / 'precipitation_boundaries.geojson').to_crs('EPSG:4326')
+    rain = gpd.read_file(DATA / 'isohyets.geojson').to_crs('EPSG:4326')
     if sorted(rain.level_mm.tolist()) != [200, 400, 600] or rain.geometry.apply(lambda value: value.is_ring).any():
         raise ValueError('Expected exactly three open precipitation boundaries')
     return rain
 def capital_markers(ax):
     selected = []
-    offsets = {'Beijing': (-9, 10), 'Tianjin': (-10, -8), 'Shijiazhuang': (7, 9), 'Taiyuan': (-7, -8), 'Yinchuan': (8, -4), 'Lanzhou': (8, 9), 'Jinan': (-5, -9), 'Zhengzhou': (-5, -9), 'Hohhot': (8, 7), "Xi'an": (-9, 12)}
+    offsets = {'Beijing': (-9, 10), 'Tianjin': (-10, -8), 'Shijiazhuang': (5, -14), 'Taiyuan': (-7, -8), 'Yinchuan': (23, -11), 'Lanzhou': (8, 9), 'Jinan': (-5, -9), 'Zhengzhou': (-5, -9), 'Hohhot': (8, 7), "Xi'an": (-9, 12)}
     for name, x, y in CAPITALS:
         if not inside(x, y):
             continue
@@ -253,7 +216,7 @@ def capital_markers(ax):
         for size, width in [(54, 0.95), (16, 0.75)]:
             ax.scatter(x, y, s=size, facecolors='white', edgecolors='.22', marker='o', linewidths=width, transform=ccrs.PlateCarree(), zorder=20)
         dx, dy = offsets.get(name, (7, -10))
-        ax.annotate(name, (x, y), xycoords=ccrs.PlateCarree()._as_mpl_transform(ax), xytext=(dx, dy), textcoords='offset points', fontsize=14.3, ha='right' if dx < 0 else 'left', va='center', color='.15', zorder=21, bbox=dict(facecolor='white', edgecolor='none', alpha=0.78, pad=0.5))
+        ax.annotate(name, (x, y), xycoords=ccrs.PlateCarree()._as_mpl_transform(ax), xytext=(dx, dy), textcoords='offset points', fontsize=19, ha='right' if dx < 0 else 'left', va='center', color='.15', zorder=21, bbox=dict(facecolor='white', edgecolor='none', alpha=0.78, pad=0.5))
     return selected
 def draw_precipitation(ax, rain):
     ax.figure.canvas.draw()
@@ -265,7 +228,7 @@ def draw_precipitation(ax, rain):
         k = valid[np.argmin(abs(p[valid, 0] - {200: 97.8, 400: 98.8, 600: 99.5}[level]))]
         pixels = transform.transform(p)
         distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pixels, axis=0), axis=1))]
-        label = ax.text(*p[k], f'{level} mm', transform=ccrs.PlateCarree(), ha='center', va='center', fontsize=15.5, color='#315f77', zorder=9, rotation_mode='anchor')
+        label = ax.text(*p[k], f'{level} mm', transform=ccrs.PlateCarree(), ha='center', va='center', fontsize=20, color='#315f77', zorder=9, rotation_mode='anchor')
         width = label.get_window_extent(renderer).width
         half = width * 0.58
         lo = max(0.0, distance[k] - half)
@@ -302,26 +265,68 @@ def geographic_ticks(ax):
                 y = (h.y - ax.get_ylim()[0]) / np.ptp(ax.get_ylim())
                 if kind == 'longitude':
                     ax.plot([x, x], [0, -0.009], transform=ax.transAxes, color='black', lw=0.8, clip_on=False, zorder=40)
-                    ax.text(x, -0.013, f'{value}°E', transform=ax.transAxes, ha='center', va='top', fontsize=15.5, clip_on=False)
+                    ax.text(x, -0.013, f'{value}°E', transform=ax.transAxes, ha='center', va='top', fontsize=20, clip_on=False)
                 else:
                     ax.plot([0, -0.006], [y, y], transform=ax.transAxes, color='black', lw=0.8, clip_on=False, zorder=40)
-                    ax.text(-0.009, y, f'{value}°N', transform=ax.transAxes, ha='right', va='center', fontsize=15.5, clip_on=False)
+                    ax.text(-0.009, y, f'{value}°N', transform=ax.transAxes, ha='right', va='center', fontsize=20, clip_on=False)
                 count[kind] += 1
     return count
-def draw_isotope_markers(ax, sites, scale=1.0):
-    ax.scatter(sites.Longitude, sites.Latitude, s=56 * scale, marker='o', c=O_COLOR, edgecolors='white', linewidths=0.8, transform=ccrs.PlateCarree(), zorder=12)
+def study_marker(ax, transform, size=405):
+    # Use the same hollow symbol on both maps, with a narrow contrast halo.
+    for width, color in [(3.5, 'white'), (2.1, STUDY_COLOR)]:
+        ax.scatter(STUDY_LON, STUDY_LAT, marker='*', s=size, facecolors='none',
+                   edgecolors=color, linewidths=width, transform=transform, zorder=25)
+
+def terrain(fig, box):
+    """WorldClim v2.1 elevation in metres, cropped from H:/elevation/wc2.1_30s_elev/wc2.1_30s_elev.tif."""
+    import rasterio
+    from matplotlib.colors import LinearSegmentedColormap, Normalize, LightSource
+    from matplotlib.cm import ScalarMappable
+    from matplotlib import patheffects as pe
+    with rasterio.open(DATA / 'Helan_elevation.tif') as ds:
+        z = ds.read(1).astype(float)
+        l,b,r,t = ds.bounds
+        assert ds.crs.to_epsg()==4326 and np.isfinite(z).all() and z.min()>0
+    cmap=LinearSegmentedColormap.from_list('elevation',['#efd89f','#dec98b','#c5bf79','#9fb571','#78a36b','#538d64','#347659','#215f50','#144941','#103534'])
+    norm=Normalize(1000,3400)
+    hill=LightSource(azdeg=310,altdeg=42).shade(z,cmap,norm=norm,dx=724,dy=927,vert_exag=2.1,blend_mode='soft')
+    ax=fig.add_axes([box.x1+.061,box.y0,.278,box.height])
+    ax.imshow(hill,extent=(l,r,b,t),interpolation='bilinear',aspect='auto')
+    ax.set(xlim=(105.2,106.8),ylim=(37.95,39.55))
+    ax.set_xticks([105.5,106,106.5],['105.5°E','106°E','106.5°E'])
+    ax.set_yticks([38,38.5,39,39.5],['38°N','38.5°N','39°N','39.5°N'])
+    ax.tick_params(labelsize=19)
+    study_marker(ax, ax.transData)
+    ax.annotate('Study site',(STUDY_LON,STUDY_LAT),xytext=(105.27,38.57),color=STUDY_COLOR,weight='bold',fontsize=21,
+        bbox=dict(boxstyle='round,pad=.16',facecolor='white',alpha=.94,lw=0),arrowprops=dict(arrowstyle='-',lw=1.25,color=STUDY_COLOR,shrinkB=12))
+    ax.scatter(106.2309,38.4872,s=56,facecolor='white',edgecolor='.15')
+    ax.scatter(106.2309,38.4872,s=13,color='.15')
+    ax.text(106.2309,38.439,'Yinchuan',ha='center',va='top',fontsize=21,color='.15',bbox=dict(facecolor='white', edgecolor='none', alpha=0.78, pad=0.5))
+    ax.text(106.155,39.135,'Helan Mountains',rotation=62,color='white',fontsize=27,weight="bold",ha='center',va='center',fontstyle='normal',path_effects=[pe.withStroke(linewidth=3,foreground='#374e47')])
+    x,y=105.35,38.055
+    length=20/(111.32*np.cos(np.deg2rad(y)))
+    ax.plot([x,x,x+length,x+length],[y+.014,y,y,y+.014],lw=1.6,c='.1')
+    ax.text(x+length/2,y+.024,'20 km',ha='center',fontsize=18)
+    ax.annotate('',xy=(105.365,39.41),xytext=(105.365,39.29),arrowprops=dict(arrowstyle='simple',color='.16'))
+    ax.text(105.365,39.416,'N',ha='center',fontsize=19)
+    cb=fig.colorbar(ScalarMappable(norm,cmap),cax=fig.add_axes([ax.get_position().x1+.010,box.y0+.043,.012,box.height-.086]),ticks=[1000,1400,1800,2200,2600,3000,3400])
+    cb.ax.set_ylabel('Elevation (m)',fontsize=21,labelpad=2)
+    cb.ax.tick_params(labelsize=18)
+    ax.set_title('(b)',loc='left',fontsize=25,pad=9)
+
+
+
 def main():
     plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 15.5, 'axes.unicode_minus': False})
-    sites = prepare_sites()
     rain = precipitation_boundaries()
     coast = load_vector('coastline')
     inset_land = load_vector('inset_land')
     monsoon = gpd.read_file(MONSOON_BOUNDARY).to_crs('EPSG:4326')
     if len(monsoon) != 1 or monsoon.geometry.iloc[0].geom_type != 'LineString' or monsoon.geometry.iloc[0].is_ring:
         raise ValueError('Expected the single open smoothed monsoon boundary')
-    fig = plt.figure(figsize=(12, 8), facecolor='white')
+    fig = plt.figure(figsize=(18, 7.6), facecolor='white')
     projection = ccrs.PlateCarree()
-    ax = fig.add_axes([0.065, 0.055, 0.9, 0.93], projection=projection)
+    ax = fig.add_axes([0.043, 0.074, 0.54, 0.842], projection=projection)
     ax.set_extent(EXTENT, crs=ccrs.PlateCarree())
     landcover(ax)
     ax.add_geometries(coast.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor='.48', lw=0.5, zorder=2)
@@ -334,21 +339,24 @@ def main():
     gl.ylabel_style = {'size': 14.5}
     ticks = geographic_ticks(ax)
     cities = capital_markers(ax)
-    draw_isotope_markers(ax, sites)
-    ax.scatter(STUDY_LON, STUDY_LAT, s=190, marker='*', facecolors='none', edgecolors=STUDY_COLOR, linewidths=1.4, transform=ccrs.PlateCarree(), zorder=25)
-    ax.annotate('Helan', xy=(STUDY_LON, STUDY_LAT), xycoords=ccrs.PlateCarree()._as_mpl_transform(ax), xytext=(-63, 30), textcoords='offset points', fontsize=17.0, fontweight='bold', color=STUDY_COLOR, bbox=dict(facecolor='white', edgecolor='none', alpha=0.9, pad=1.5), arrowprops=dict(arrowstyle='-', color=STUDY_COLOR, lw=0.8), zorder=26)
+    ax.set_title('(a)',loc='left',fontsize=25,pad=9)
+    ax.add_patch(Rectangle((105.2,37.95),1.6,1.6,fill=False,edgecolor=STUDY_COLOR,lw=1.1,transform=ccrs.PlateCarree(),zorder=24))
+    study_marker(ax, ccrs.PlateCarree())
     from matplotlib.legend_handler import HandlerTuple
     city_symbol = (Line2D([], [], marker='o', color='none', markerfacecolor='white', markeredgecolor='.22', markersize=7), Line2D([], [], marker='o', color='none', markerfacecolor='white', markeredgecolor='.22', markersize=3.8))
-    handles = [Line2D([], [], marker='*', color='none', markerfacecolor='none', markeredgecolor=STUDY_COLOR, markeredgewidth=1.4, markersize=11, label='Study site'), Line2D([], [], marker='o', color='none', markerfacecolor=O_COLOR, markersize=6, label='Tree-ring $\\delta^{18}O$'), city_symbol, Line2D([], [], color='#527f94', linestyle='--', lw=1.15, label='Precipitation boundary')]
-    labels = ['Study site', r'Tree-ring δ¹⁸O', 'City', 'Precipitation boundary']
+    handles = [Line2D([], [], marker='*', color='none', markerfacecolor='none', markeredgecolor=STUDY_COLOR, markeredgewidth=2.1, markersize=18, label='Study site'), city_symbol, Line2D([], [], color='#527f94', linestyle='--', lw=1.15, label='Precipitation boundary')]
+    labels = ['Study site', 'City', 'Precipitation boundary']
     handles.append(Line2D([], [], color='#b45b59', linestyle='-', lw=1.1, label='Monsoon boundary'))
     labels.append('Monsoon boundary')
+    handles.append(Patch(facecolor='none',edgecolor='none'))
+    labels.append('')
     handles += [Patch(facecolor=c, edgecolor='none') for c in COLORS]
     labels += list(CLASSES)
-    ax.legend(handles=handles, labels=labels, handler_map={tuple: HandlerTuple(ndivide=1, pad=0)}, loc='upper right', bbox_to_anchor=(0.985, 0.985), ncol=2, fontsize=14.3, frameon=True, facecolor='white', edgecolor='none', framealpha=0.98, handlelength=1.9, labelspacing=0.45, columnspacing=1.0, borderpad=0.5)
-    label_sites(fig, ax, sites)
+    ax.legend(handles=handles, labels=labels, handler_map={tuple: HandlerTuple(ndivide=1, pad=0)}, loc='upper right', bbox_to_anchor=(0.988, 0.988), ncol=2, fontsize=18.5, frameon=True, facecolor='white', edgecolor='none', framealpha=0.98, handlelength=1.5, labelspacing=0.28, columnspacing=0.8, borderpad=0.4)
+
     fig.canvas.draw()
     box = ax.get_position()
+    terrain(fig, box)
     inset = fig.add_axes([box.x0, box.y1 - box.height * 0.34, box.width * 0.32, box.height * 0.34], projection=ccrs.PlateCarree())
     inset.set_anchor('NW')
     inset.set_extent(INSET_EXTENT, crs=ccrs.PlateCarree())
@@ -356,12 +364,13 @@ def main():
     inset.add_geometries([inset_land.geometry.union_all()], ccrs.PlateCarree(), facecolor='#e5e5e2', edgecolor='.6', lw=0.4)
     inset.add_geometries(monsoon.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor='#b45b59', lw=1.1, linestyle='-', zorder=2.8)
     inset.add_patch(Rectangle((EXTENT[0], EXTENT[2]), EXTENT[1] - EXTENT[0], EXTENT[3] - EXTENT[2], fill=False, edgecolor='.2', lw=0.9, transform=ccrs.PlateCarree(), zorder=3))
-    inset.scatter(STUDY_LON, STUDY_LAT, marker='*', s=115, facecolors='none', edgecolors=STUDY_COLOR, lw=1.2, transform=ccrs.PlateCarree(), zorder=4)
+    study_marker(inset, ccrs.PlateCarree(), size=180)
     fig.canvas.draw()
     inset_box = inset.get_position()
     assert abs(inset_box.x0 - box.x0) < 1e-08 and abs(inset_box.y1 - box.y1) < 1e-08
     save_figure(fig, ROOT / 'Fig. 1.png', dpi=450, facecolor='white')
     plt.close(fig)
-    print('Saved:', ROOT / 'Fig. 1.png', '; oxygen sites:', len(sites), flush=True)
+    print('Saved:', ROOT / 'Fig. 1.png')
 if __name__ == '__main__':
     main()
+

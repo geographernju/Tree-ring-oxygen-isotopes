@@ -187,7 +187,7 @@ def _standalone_cohort_style():
 COLOR_BY_PAIR, SHORT_LABELS, legend_label = _standalone_cohort_style()
 del _standalone_cohort_style
 SPECIES = {'Picea crassifolia': ('MNOP', 'IJKL'), 'Pinus tabuliformis': ('CDGH', 'ABEF')}
-INPUTS = {'O': ('01. Helan_tree_ring_d18O_individual.csv', '$δ^{18}O$')}
+INPUTS = {'O': ('O/1. Helan_d18O.csv', '$δ^{18}O$')}
 def read(path):
     d = pd.read_csv(path, float_precision='round_trip')
     years = pd.to_numeric(d.Year, errors='raise')

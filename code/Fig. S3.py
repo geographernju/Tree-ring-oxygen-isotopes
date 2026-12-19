@@ -1,5 +1,3 @@
-import sys
-sys.dont_write_bytecode = True
 from pathlib import Path
 def _standalone_figure_style():
     import os,json,re
@@ -156,35 +154,9 @@ def _standalone_figure_style():
                        labelsize=fontsize, pad=5)
         ax._geographic_tick_policy = {'left_labels':bool(left), 'bottom_labels':bool(bottom),
                                       'longitudes':xs, 'latitudes':ys}
-    return save_figure, set_geographic_ticks
-save_figure, set_geographic_ticks = _standalone_figure_style()
+    return save_figure,
+save_figure, = _standalone_figure_style()
 del _standalone_figure_style
-def _standalone_map_style():
-    HELAN_COLOR = '#67458c'
-    HELAN_LONGITUDE = 105.912572
-    HELAN_LATITUDE = 38.735911
-    def draw_helan_site(ax, size=190, linewidth=1.4, zorder=9,
-                        label=False, label_offset=(9, 12), fontsize=21):
-        import cartopy.crs as ccrs
-        marker = ax.scatter(HELAN_LONGITUDE, HELAN_LATITUDE, marker='*', s=size,
-                            facecolors='none', edgecolors=HELAN_COLOR,
-                            linewidths=linewidth, transform=ccrs.PlateCarree(), zorder=zorder)
-        marker.set_gid('helan-study-site')
-        if label:
-            text = ax.annotate('Helan', xy=(HELAN_LONGITUDE, HELAN_LATITUDE),
-                               xycoords=ccrs.PlateCarree()._as_mpl_transform(ax),
-                               xytext=label_offset, textcoords='offset points',
-                               ha='left' if label_offset[0] >= 0 else 'right', va='center',
-                               fontsize=fontsize, fontfamily='Times New Roman', fontweight='bold',
-                               color=HELAN_COLOR, zorder=zorder+1,
-                               bbox={'facecolor':'white','edgecolor':'none','alpha':0.75,'pad':0.2},
-                               arrowprops={'arrowstyle':'-','color':HELAN_COLOR,'lw':0.7,
-                                           'shrinkA':2,'shrinkB':6})
-            text.set_gid('helan-study-site-label')
-        return marker
-    return draw_helan_site, HELAN_COLOR
-draw_helan_site, HELAN_COLOR = _standalone_map_style()
-del _standalone_map_style
 def _standalone_cohort_style():
     COHORTS = ['Picea crassifolia live', 'Picea crassifolia dead',
                'Pinus tabuliformis live', 'Pinus tabuliformis dead']
@@ -204,147 +176,99 @@ del _standalone_cohort_style
 DATA_ROOT = Path('D:/data')
 RESULT_ROOT = Path('D:/result')
 MAP_ROOT = DATA_ROOT / 'Map'
-import re
 import numpy as np
 import pandas as pd
-import xarray as xr
 from scipy.stats import pearsonr
-from scipy.special import betainc
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FixedLocator
-import cartopy.crs as ccrs
-import cartopy.io.shapereader as shapereader
-BASE = Path(__file__).resolve().parent
+BASE = RESULT_ROOT
 DATA = DATA_ROOT
-MAP_DATA = DATA / 'Map'
-TARGETS = {'O': DATA / '02. Helan_tree_ring_d18O_group_means.csv'}
-GRID_FILE = DATA / '07. monthly_precipitation_d18O_grid.nc'
+START_YEAR, MIN_N, ALPHA = (1960, 4, 0.05)
 GROUPS = list(COHORTS) + ['All']
 LABELS = list(FULL_LABELS) + ['ALL']
-LON, LAT = (105.912572, 38.735911)
-STATION_RADIUS, GRID_RADIUS, MIN_N = (3000.0, 1500.0, 10)
-START_YEAR = 1960
-GRID_MONTHS = (7, 8)
-GRID_MONTH_OFFSET = 0
+TARGET_COLORS = list(COHORT_COLORS) + ['#333333']
 plt.rcParams.update({'font.family': 'Times New Roman', 'font.size': 30.0, 'mathtext.fontset': 'custom', 'mathtext.rm': 'Times New Roman', 'mathtext.it': 'Times New Roman:italic', 'mathtext.bf': 'Times New Roman:bold', 'savefig.dpi': 300, 'axes.unicode_minus': False})
-def haversine(lon, lat):
-    a = np.sin(np.radians(np.asarray(lat) - LAT) / 2) ** 2 + np.cos(np.radians(LAT)) * np.cos(np.radians(lat)) * np.sin(np.radians(np.asarray(lon) - LON) / 2) ** 2
-    return 12742.0 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
-def target_data(path):
-    d = pd.read_csv(path, float_precision='round_trip').set_index('Year').sort_index()
-    if d.index.duplicated().any() or not set(GROUPS).issubset(d.columns):
-        raise ValueError(f'Invalid target table: {path}')
-    return d.loc[d.index >= START_YEAR, GROUPS].apply(pd.to_numeric, errors='raise')
-def make_axes(extent, reference_size=360):
-    fig = plt.figure(figsize=(19, 16.4))
-    fig.subplots_adjust(left=0.06, right=0.89, bottom=0.055, top=0.95)
-    grid = fig.add_gridspec(3, 4, wspace=0.30, hspace=0.28)
-    slots = [grid[0, :2], grid[0, 2:], grid[1, :2], grid[1, 2:], grid[2, :2]]
-    axes = np.array([fig.add_subplot(slot, projection=ccrs.PlateCarree()) for slot in slots])
-    province_file = MAP_DATA / 'china_province_boundaries.shp'
-    if not province_file.exists():
-        raise FileNotFoundError(f'Missing province boundary data: {province_file}')
-    provinces = [g for g in shapereader.Reader(province_file).geometries() if g.bounds[2] >= extent[0] and g.bounds[0] <= extent[1] and (g.bounds[3] >= extent[2]) and (g.bounds[1] <= extent[3])]
-    for i, (ax, label) in enumerate(zip(axes.flat, LABELS)):
-        ax.set_extent(extent, crs=ccrs.PlateCarree())
-        ax.add_geometries(shapereader.Reader(MAP_DATA / 'ne_110m_land.shp').geometries(), ccrs.PlateCarree(), facecolor='.95', edgecolor='none', zorder=0)
-        ax.add_geometries(shapereader.Reader(MAP_DATA / 'ne_110m_coastline.shp').geometries(), ccrs.PlateCarree(), facecolor='none', edgecolor='black', linewidth=0.7, zorder=3.2)
-        ax.add_geometries(shapereader.Reader(MAP_DATA / 'ne_110m_admin_0_boundary_lines_land.shp').geometries(), ccrs.PlateCarree(), facecolor='none', linewidth=0.65, edgecolor='.35', zorder=3.2)
-        ax.add_geometries(provinces, ccrs.PlateCarree(), facecolor='none', edgecolor='.35', linewidth=0.55, zorder=3)
-        set_geographic_ticks(ax, [96, 100, 104, 108, 112, 116], [32, 34, 36, 38, 40, 42, 44, 46], fontsize=22)
-        if i == 3:
-            ax.tick_params(axis='x', labelbottom=True)
-            ax._geographic_tick_policy['bottom_labels'] = True
-        ax.text(0, 1.02, f'({chr(97 + i)}) {label}', transform=ax.transAxes, va='bottom', fontsize=26, zorder=10)
-        draw_helan_site(ax, size=reference_size, zorder=8, label=True)
-    return (fig, axes)
-def finish_map(fig, axes, artist, out, significance_marker=None):
-    bar = fig.colorbar(artist, cax=fig.add_axes([0.925, 0.19, 0.014, 0.64]), ticks=[-1, -0.5, 0, 0.5, 1])
-    bar.set_label('Pearson r', fontsize=28.8)
-    bar.ax.tick_params(labelsize=25.0)
-    save_figure(fig, out)
+def read_inputs():
+    tree = pd.read_csv(DATA / 'O/2. Helan_d18O_means.csv', float_precision='round_trip').set_index('Year').sort_index()
+    if tree.index.duplicated().any() or not set(GROUPS).issubset(tree.columns):
+        raise ValueError('Invalid tree-ring input table')
+    tree = tree.loc[tree.index >= START_YEAR, GROUPS].apply(pd.to_numeric, errors='raise')
+    raw = pd.read_excel(DATA / 'O/3. GNIP_d18O.xlsx', sheet_name='Observations', engine='openpyxl')
+    raw = raw[raw['Measurand Symbol'].eq('O18')].copy()
+    time = raw['Sample Name'].astype(str).str.strip().str.replace('\\.0$', '', regex=True).str.replace('[^0-9]', '', regex=True).str[:6]
+    raw['Date'] = pd.to_datetime(time, format='%Y%m', errors='coerce')
+    raw['Value'] = pd.to_numeric(raw['Measurand Amount'], errors='coerce')
+    raw['Latitude'] = pd.to_numeric(raw['Latitude'], errors='coerce')
+    raw = raw.dropna(subset=['Sample Site Name', 'Date', 'Value', 'Latitude'])
+    raw['Site'] = raw['Sample Site Name'].astype(str).str.strip()
+    raw['Year'], raw['Month'] = (raw.Date.dt.year, raw.Date.dt.month)
+    raw = raw[raw.Year.ge(START_YEAR) & ~raw.Site.isin(['LANZHOU', 'ZHANGYE'])]
+    monthly = raw.groupby(['Site', 'Year', 'Month'], as_index=False).Value.mean()
+    order = raw.groupby('Site').Latitude.mean().sort_values(ascending=False).index.tolist()
+    if monthly.empty:
+        raise ValueError('No valid precipitation oxygen isotope observations')
+    return (tree, monthly, order)
+def correlation(tree, reference):
+    pair = pd.concat([tree.rename('Tree'), reference.rename('Precipitation')], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
+    n = len(pair)
+    if n < MIN_N or pair.nunique().min() < 2:
+        return (np.nan, np.nan, n)
+    r, p = pearsonr(pair.Tree, pair.Precipitation)
+    check = np.corrcoef(pair.Tree, pair.Precipitation)[0, 1]
+    assert np.isclose(r, check, atol=1e-12)
+    return (float(r), float(p), n)
+def calculate(tree, monthly, order):
+    summer = monthly[monthly.Month.isin([7, 8])].groupby(['Site', 'Year'], as_index=False).agg(Value=('Value', 'mean'), Available_months=('Month', 'nunique'))
+    values = []
+    for site in order:
+        reference = summer[summer.Site.eq(site)].set_index('Year').Value
+        r, p, n = ([], [], [])
+        for group in GROUPS:
+            result = correlation(tree[group], reference)
+            r.append(result[0])
+            p.append(result[1])
+            n.append(result[2])
+        if np.isfinite(r).any():
+            values.append((site, r, p, n))
+    if not values:
+        raise ValueError('No station meets the minimum overlapping-year requirement')
+    sites = [row[0] for row in values]
+    return (sites, np.array([row[1] for row in values]).T, np.array([row[2] for row in values]).T, np.array([row[3] for row in values]).T)
+def draw(sites, r, p, n):
+    fig, ax = plt.subplots(figsize=(22, 10.8), layout='constrained')
+    cmap = plt.get_cmap('RdBu_r').copy()
+    cmap.set_bad('.9')
+    image = ax.imshow(np.ma.masked_invalid(r), cmap=cmap, vmin=-1, vmax=1, aspect='auto')
+    ax.set_xticks(range(len(sites)), sites, rotation=90, ha='center', va='top', rotation_mode='default', fontsize=32.5)
+    ax.tick_params(axis='x', pad=9, direction='out')
+    ax.set_xlim(-0.5, len(sites)-0.5)
+    ax.set_ylim(len(GROUPS)-0.5, -0.5)
+    ax.set_yticks(range(len(GROUPS)), LABELS, fontsize=32.5)
+    for tick, color in zip(ax.get_yticklabels(), TARGET_COLORS):
+        tick.set_color(color)
+    for i in range(len(GROUPS)):
+        for j in range(len(sites)):
+            if np.isfinite(r[i, j]):
+                mark = '*' if r[i, j] > 0 and p[i, j] < ALPHA else ''
+                text = f'{r[i, j]:.2f}{mark}\n(n={n[i, j]})'
+            else:
+                text = f'NA\n(n={n[i, j]})'
+            ax.text(j, i, text, ha='center', va='center', fontsize=32.5, color='white' if np.isfinite(r[i, j]) and abs(r[i, j]) > 0.58 else 'black')
+    ax.set_xticks(np.arange(-0.5, len(sites), 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, len(GROUPS), 1), minor=True)
+    ax.grid(which='minor', color='white', linewidth=1.2)
+    ax.tick_params(which='minor', length=0)
+    bar = fig.colorbar(image, ax=ax, fraction=0.025, pad=0.02, ticks=[-1, -0.5, 0, 0.5, 1])
+    bar.set_label('Pearson r', fontsize=37.5)
+    bar.ax.tick_params(labelsize=32.5)
+    save_figure(fig, BASE / 'Fig. S3.png')
     plt.close(fig)
-def decode_months(time):
-    match = re.search('months\\s+since\\s+(\\d{4})-(\\d{1,2})', str(time.attrs.get('units', '')), re.I)
-    if not match:
-        raise ValueError('Expected explicit months-since time units')
-    offset = np.asarray(time.values, dtype=float)
-    if not np.isfinite(offset).all() or not np.allclose(offset, np.rint(offset)):
-        raise ValueError('Noninteger month offsets')
-    total = int(match[1]) * 12 + int(match[2]) - 1 + np.rint(offset).astype(int) + GRID_MONTH_OFFSET
-    return (total // 12, total % 12 + 1)
-def grid_correlations(x, y):
-    shape = x.shape[1:]
-    a = x.reshape(len(y), -1)
-    valid = np.isfinite(a) & np.isfinite(y[:, None])
-    n = valid.sum(axis=0)
-    xx, yy = (np.where(valid, a, 0.0), np.where(valid, y[:, None], 0.0))
-    with np.errstate(divide='ignore', invalid='ignore'):
-        sx = (xx * xx).sum(axis=0) - xx.sum(axis=0) ** 2 / n
-        sy = (yy * yy).sum(axis=0) - yy.sum(axis=0) ** 2 / n
-        cov = (xx * yy).sum(axis=0) - xx.sum(axis=0) * yy.sum(axis=0) / n
-        r = cov / np.sqrt(sx * sy)
-    r[(n < MIN_N) | (sx <= 0) | (sy <= 0)] = np.nan
-    r = np.clip(r, -1, 1)
-    p = betainc((n - 2) / 2, 0.5, 1 - r * r)
-    return (r.reshape(shape), p.reshape(shape), n.reshape(shape))
-def oxygen_grid(target, out):
-    extent = [96.0, 118.0, 32.0, 46.0]
-    with xr.open_dataset(GRID_FILE, decode_times=False) as ds:
-        years, months = decode_months(ds.time)
-        d = ds.d18Op.assign_coords(lon=(ds.lon + 180) % 360 - 180).sortby('lon').sortby('lat')
-        d = d.sel(lon=slice(extent[0], extent[1]), lat=slice(extent[2], extent[3]))
-        selected = np.flatnonzero(np.isin(months, GRID_MONTHS) & (years >= target.index.min()) & (years <= target.index.max()))
-        d = d.isel(time=selected).assign_coords(Year=('time', years[selected]))
-        counts = d.groupby('Year').count('time')
-        annual = d.groupby('Year').mean('time', skipna=False).where(counts == len(GRID_MONTHS)).transpose('Year', 'lat', 'lon').load()
-        time_units = str(ds.time.attrs.get('units', ''))
-    lon, lat = (annual.lon.values, annual.lat.values)
-    lon2d, lat2d = np.meshgrid(lon, lat)
-    radius = haversine(lon2d, lat2d) <= GRID_RADIUS
-    target = target.replace([np.inf, -np.inf], np.nan)
-    target.loc[:, COHORTS] = target[COHORTS].where(target[COHORTS].notna().all(axis=1), axis=0)
-    aligned = target.reindex(annual.Year.values)
-    arrays = annual.values.copy()
-    arrays[:, ~radius] = np.nan
-    fig, axes = make_axes(extent)
-    for ax, group in zip(axes.flat, GROUPS):
-        y = aligned[group].to_numpy(dtype=float)
-        r, p, n = grid_correlations(arrays, y)
-        valid = np.isfinite(r)
-        if not valid.any():
-            raise ValueError(f'No valid grids for {group}')
-        test_indices = np.flatnonzero(valid)
-        for index in test_indices[[0, len(test_indices) // 2, -1]]:
-            i, j = np.unravel_index(index, r.shape)
-            mask = np.isfinite(arrays[:, i, j]) & np.isfinite(y)
-            check = pearsonr(arrays[mask, i, j], y[mask])
-            assert np.isclose(check.statistic, r[i, j], atol=1e-12)
-            assert np.isclose(check.pvalue, p[i, j], atol=1e-12)
-        artist = ax.pcolormesh(lon, lat, r, cmap='RdBu_r', vmin=-1, vmax=1, shading='auto', transform=ccrs.PlateCarree(), zorder=2)
-        significant = valid & np.isfinite(p) & (p < 0.05)
-        ax.scatter(lon2d[significant], lat2d[significant], marker='o', s=8, facecolors='black', edgecolors='none', transform=ccrs.PlateCarree(), zorder=6)
-        print(f'{group}: {int(significant.sum())} P<0.05 cells ({int((significant & (r > 0)).sum())} positive, {int((significant & (r < 0)).sum())} negative)', flush=True)
-    finish_map(fig, axes, artist, out / 'Fig. S3.png', significance_marker='.')
-import argparse
-def configure():
-    global DATA, TARGETS, MAP_DATA, GRID_FILE, TARGET_FILE
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--data-dir', type=Path, default=DATA_ROOT)
-    parser.add_argument('--output-dir', type=Path, default=RESULT_ROOT)
-    args = parser.parse_args()
-    DATA = args.data_dir
-    MAP_DATA = DATA / 'Map'
-    GRID_FILE = DATA / '07. monthly_precipitation_d18O_grid.nc'
-    TARGET_FILE = DATA / '02. Helan_tree_ring_d18O_group_means.csv'
-    TARGETS = {'O': TARGET_FILE}
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    plt.rcParams.update({'font.size': 25.0, 'mathtext.fontset': 'custom'})
-    return args.output_dir
 def main():
-    out = configure()
-    oxygen_grid(target_data(TARGETS['O']), out)
+    tree, monthly, order = read_inputs()
+    sites, r, p, n = calculate(tree, monthly, order)
+    draw(sites, r, p, n)
+    print(f'Saved: Fig. S3.png; stations={len(sites)}, minimum_n={MIN_N}')
+    print('July-August means use both months when present and the available month otherwise.')
 if __name__ == '__main__':
     main()
